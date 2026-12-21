@@ -1,0 +1,39 @@
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Runtime data and SQLite sidecars
+data/
+transcripts/
+*.db
+*.db-wal
+*.db-shm
+*.db-*
+*.sqlite*
+
+# Dependencies, builds and tests
+node_modules/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+.vitest/
+
+# Logs and caches
+*.log
+npm-debug.log*
+.cache/
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# Local planning and agent workflow
+/plan.md
+/AGENTS.md

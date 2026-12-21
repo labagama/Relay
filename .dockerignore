@@ -1,0 +1,17 @@
+node_modules
+dist
+.env
+.env.*
+data
+*.db
+*.db-*
+.git
+.gitignore
+tests
+README.md
+AGENTS.md
+plan.md
+Dockerfile
+docker-compose.yml
+docker-compose.caddy.yml
+.dockerignore

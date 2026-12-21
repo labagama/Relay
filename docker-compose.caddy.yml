@@ -1,0 +1,30 @@
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      relay:
+        condition: service_healthy
+    environment:
+      RELAY_DOMAIN: "${RELAY_DOMAIN:-}"
+      PORT: "${PORT:-3000}"
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    command:
+      - sh
+      - -c
+      - 'if [ -z "$$RELAY_DOMAIN" ]; then echo "Set RELAY_DOMAIN in .env (e.g. relay.example.com) before starting the Caddy override." >&2; exit 1; fi; exec caddy reverse-proxy --from "$$RELAY_DOMAIN" --to "relay:$$PORT"'
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Relay · Self-Hosted Discord Helpdesk &amp; Community Ops Platform</title>
+  <meta name="description" content="Run Relay in one Docker container with zero paywalls. Live web inbox, multi-type tickets and intake forms, hosted HTML transcripts, SLA alerts, auto-close, macros, visual forum automation, HTTP and game uptime monitors, and self-roles.">
+  <link rel="stylesheet" href="/styles.css?v=4">
+  <script type="module" src="/app.js?v=4"></script>
+</head>
+<body>
+  <header hidden>
+    <div class="wrap bar">
+      <a class="brand" href="/">
+        <svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true">
+          <path d="m3 5 7 7-7 7m9 0h10"/>
+        </svg>Relay
+      </a>
+      <div class="switcher"><span id="icon"></span><select id="guild" aria-label="Switch server" hidden></select></div>
+      <a id="invite" target="_blank" rel="noopener">Add to server ↗</a>
+      <div id="account"></div>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="tabs" hidden>
+      <nav aria-label="Server controls"></nav>
+      <span id="health">Checking</span>
+    </div>
+    <section id="welcome" class="card">
+      <noscript>Enable JavaScript to manage Relay.</noscript>
+      <p role="status">Connecting to Relay…</p>
+    </section>
+    <section id="servers" hidden></section>
+    <section id="page" hidden></section>
+  </main>
+  <dialog aria-labelledby="editor-title"></dialog>
+  <div id="notice" role="status"></div>
+</body>
+</html>
