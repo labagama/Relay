@@ -16,6 +16,12 @@ Run your helpdesk, community tools and uptime monitors in one Docker container w
 - **Persistent Self-Roles:** In **Monitors & Roles → Self-roles**, preview a panel with up to five buttons. Customize the accent, thumbnail, banner, footer, buttons per row, and each button’s label, emoji and color. Publishing checks both the bot’s and the publisher’s role hierarchy. The default 30-second cooldown applies per member and role across all panels in the server, including older messages and panels posted with `/roles panel`. Members can choose other roles immediately. Use **Save cooldown** to change the delay to 0–3600 seconds (0 disables it).
 - **Turnkey Single-Container Docker:** Multi-stage `node:22-bookworm-slim` image (ARM64 & x86_64), non-root `node` user, named `relay_data:/app/data` volume, built-in `/health` check, log rotation, and optional Caddy HTTPS override.
 
+## Before you start
+
+Use Docker Engine with Docker Compose v2 or newer. Run the commands below from the repository root. For a public dashboard, choose an HTTPS origin such as `https://relay.example.com`. Relay serves routes at the domain root, so leave off any path and trailing slash.
+
+For a bot-only installation, set `DISCORD_TOKEN` and `DISCORD_CLIENT_ID` and skip the OAuth redirect and proxy steps. Leave `PUBLIC_URL` and `DISCORD_CLIENT_SECRET` blank. The HTTP server still runs, login is disabled, and transcripts are sent as HTML attachments.
+
 ## Discord Developer Portal Setup
 
 1. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications) and add a **Bot**.
@@ -28,28 +34,22 @@ Run your helpdesk, community tools and uptime monitors in one Docker container w
    Example: `https://relay.example.com/auth/callback`
 5. Invite Relay with the `bot` and `applications.commands` scopes and permissions to **View Channels**, **Send Messages**, **Embed Links**, **Attach Files**, **Read Message History**, **Manage Channels**, and **Manage Roles**. For forum automation, grant **Add Reactions** and **Send Messages in Threads**. Filtering reactions requires **Manage Messages**. Tagging, locking and archiving posts require **Manage Threads**.
 
-## Ticket setup and access
-
-- Choose a dedicated private text channel for transcript logs. Hide it from `@everyone` and give Relay and the intended staff access. Ticket channels cannot be used as logs. Save the channel in **Routing & Defaults** or with `/setup tickets`.
-- Dashboard access requires current **Manage Server** or **Administrator** permission in a server where Relay is installed. Relay checks Discord when serving guild requests and live inbox events.
-- Close tickets through Relay to save a transcript. If Discord cannot delete the channel after archiving, Relay retries on its next maintenance scan. Deleting a channel directly in Discord leaves no history for Relay to archive. Once Discord confirms deletion, Relay removes the ticket from the open queue.
-
 ## Docker Quickstart
 
 1. **Configure `.env`:**
    ```bash
-   cp .env.example .env
+   cp -n .env.example .env
    ```
-   Fill in `DISCORD_TOKEN`, `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `PUBLIC_URL`, and a stable `SESSION_SECRET` (e.g. `openssl rand -hex 32`). Slash commands register automatically when `AUTO_REGISTER_COMMANDS=true`.
+   This preserves an existing `.env`. For the dashboard, fill in `DISCORD_TOKEN`, `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `PUBLIC_URL`, and a stable `SESSION_SECRET` (e.g. `openssl rand -hex 32`). Slash commands register automatically when `AUTO_REGISTER_COMMANDS=true` (default). Leave `DEV_GUILD_ID` blank for global commands or set it to one test server ID.
 
 2. **Build and start Relay:**
-   - **Option A — Existing reverse proxy (Caddy, Nginx, Cloudflare Tunnel):**
+   - **Option A — Bot only or existing reverse proxy:**
      ```bash
      docker compose up -d --build
      ```
-     Relay binds to `${WEB_BIND_HOST:-127.0.0.1}:${PORT:-3000}` and stores SQLite + transcripts in the `relay_data` named volume. Proxy your domain to `127.0.0.1:3000`.
+     Relay binds to `${WEB_BIND_HOST:-127.0.0.1}:${PORT:-3000}` and stores SQLite + transcripts in the `relay_data` named volume. For the dashboard, point a proxy running on the host at `127.0.0.1:3000` with the default settings.
    - **Option B — Bundled Caddy automatic HTTPS:**
-     Set `RELAY_DOMAIN` (e.g. `relay.example.com`) and `PUBLIC_URL=https://relay.example.com` in `.env`, point DNS at the host, then run:
+     Set `RELAY_DOMAIN` (e.g. `relay.example.com`) and `PUBLIC_URL=https://relay.example.com` in `.env`, point DNS at the host and make TCP ports 80 and 443 available to Caddy. Run the following command and use both `-f` flags for subsequent Compose commands, including `ps` and `down`.
      ```bash
      docker compose -f docker-compose.yml -f docker-compose.caddy.yml up -d --build
      ```
@@ -59,10 +59,38 @@ Run your helpdesk, community tools and uptime monitors in one Docker container w
    docker compose ps
    curl -fsS http://127.0.0.1:3000/health
    ```
-   Open `${PUBLIC_URL}` in a browser and sign in with Discord. If you disabled auto-registration (`AUTO_REGISTER_COMMANDS=false`), sync commands manually with:
+   Adjust the address if you changed `WEB_BIND_HOST` or `PORT`. Expect `{"ok":true,"botReady":true}` once Discord connects. Docker checks HTTP availability only. If `botReady` stays false or Relay restarts, check `docker compose logs --tail 100 relay` for login errors and verify the bot token and Message Content Intent.
+
+   For the dashboard, open your configured `PUBLIC_URL` and sign in with Discord. A 503 from `/auth/login` means the public URL or client secret is missing. If Discord rejects the redirect, check that the registered URL exactly matches your origin plus `/auth/callback`.
+
+   If you disabled auto-registration (`AUTO_REGISTER_COMMANDS=false`), sync commands manually with the following command.
    ```bash
    docker compose run --rm relay node dist/register.js
    ```
+
+   Run `/ping` in Discord and expect a private `Pong!` reply. Use `/help` for the setup checklist.
+
+## Ticket setup and access
+
+1. Create a ticket category, a dedicated staff role and a private text channel for transcript logs. Hide the log from `@everyone` and give Relay and staff access. An existing ticket channel cannot serve as the log.
+2. As an administrator, run `/setup tickets` with all three selections or save them in **Routing & Defaults**. Relay adds **General Support** if there are no ticket types. Customize questions and routing under **Ticket Types**.
+3. Run `/ticket panel` in a channel members can see. It includes all ticket types, up to 25. For more types, use **Publish Panel** on the dashboard to split them across panels.
+4. Open a test ticket, send a message, then have staff run `/ticket close`. Confirm the private log receives the transcript. Anyone with a hosted transcript link can read the conversation, so share links only with intended readers.
+
+- Dashboard access requires current **Manage Server** or **Administrator** permission in a server where Relay is installed. Relay checks Discord when serving guild requests and live inbox events.
+- Close tickets through Relay to save a transcript. If Discord cannot delete the channel after archiving, Relay retries on its next maintenance scan. Deleting a channel directly in Discord leaves no history for Relay to archive. Once Discord confirms deletion, Relay removes the ticket from the open queue.
+
+## Run without Docker
+
+Use Node.js 22 and configure `.env` as above. From the repository root, run
+
+```bash
+npm ci
+npm run build
+npm start
+```
+
+Local storage defaults to `./data`. Use `npm run dev` for watch mode or `npm run register` for manual command registration. Stop the Docker instance before running another copy with the same token.
 
 ## Slash Commands
 
@@ -72,9 +100,9 @@ Run your helpdesk, community tools and uptime monitors in one Docker container w
 | `/ping` | Check whether Relay is responding | None |
 | `/setup tickets` | Configure default ticket category, log channel, and staff role | `Administrator` |
 | `/ticket panel` | Post a ticket panel (`buttons` or `select` layout) | `Manage Channels` |
-| `/ticket add` | Invite a member to the current active ticket | Ticket opener or staff role |
-| `/ticket remove` | Remove a member from the current active ticket | Ticket opener or staff role |
-| `/ticket close` | Archive transcript and close the current ticket (optional reason) | Opener (if enabled) or staff role |
+| `/ticket add` | Invite a member to the current active ticket | Ticket opener, staff role or administrator |
+| `/ticket remove` | Remove a member from the current active ticket | Ticket opener, staff role or administrator |
+| `/ticket close` | Archive transcript and close the current ticket (optional reason) | Opener (if enabled), staff role or administrator |
 | `/r` | Send a saved reply in the current ticket | Ticket staff role or `Manage Channels` |
 | `/status setup` | Add a monitor with `address` and optional `type` (minecraft by default or http), `expected_status`, `channel` and `alerts` | `Manage Channels` |
 | `/status remove` | Remove a monitor by `id` from Monitors & Roles (optional for a single monitor) | `Manage Channels` |
