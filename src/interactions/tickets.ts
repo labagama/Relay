@@ -1,4 +1,5 @@
 import { indexTranscript } from "../services/transcriptSearch.js";
+import { serverRepository } from "../db/servers.js";
 import { selfRoleRepository } from "../db/selfRoles.js";
 import { noteItem, publish } from "../services/inboxBus.js";
 import { setTimeout as delay } from "node:timers/promises";
@@ -63,7 +64,7 @@ export function canClose(isStaff: boolean, isOpener: boolean, allowOpenerClose: 
 
 const access = ["ViewChannel", "ReadMessageHistory", "SendMessages", "AttachFiles"] as const;
 
-export function createTicketStore(db: Database.Database, options: { dataDir: string; publicUrl?: string; dashboardEnabled?: boolean } = { dataDir: "./data" }) {
+export function createTicketStore(db: Database.Database, options: { dataDir: string; publicUrl?: string; dashboardEnabled?: boolean; ownerIds?: readonly string[] } = { dataDir: "./data" }) {
   // Serialize overlapping Discord operations without holding a transaction across awaits.
   // Temporary locks disappear on disconnect. Ticket state lives in the persistent tables.
   db.exec("CREATE TEMP TABLE IF NOT EXISTS ticket_operations (key TEXT PRIMARY KEY)");
@@ -86,6 +87,7 @@ export function createTicketStore(db: Database.Database, options: { dataDir: str
   return {
     ...createRepositories(db),
     selfRoles: selfRoleRepository(db),
+    servers: serverRepository(db, options.ownerIds),
     dataDir: options.dataDir, publicUrl: options.publicUrl,
     dashboardUrl: options.dashboardEnabled ? options.publicUrl : undefined,
     cooldownMessage(guild: string, opener: string) {

@@ -80,6 +80,10 @@ For a bot-only installation, set `DISCORD_TOKEN` and `DISCORD_CLIENT_ID` and ski
 - By default, only current **Manage Server** or **Administrator** members can use the dashboard. Only these members can configure Relay or delegate access.
 - Close tickets through Relay to save a transcript. If Discord cannot delete the channel after archiving, Relay retries on its next maintenance scan. Deleting a channel directly in Discord leaves no history for Relay to archive. Once Discord confirms deletion, Relay removes the ticket from the open queue.
 
+### Approve servers
+
+Hosting Relay for other people? Set `OWNER_IDS` in `.env` to your Discord user ID (separate several with commas) and restart. New servers then do nothing until an owner approves them at `PUBLIC_URL/admin`, where you can also turn Relay off in a server or make it leave. Servers already using Relay stay approved. Leave `OWNER_IDS` blank to allow every server.
+
 ### Delegate support access
 
 In **Tickets → Configuration → Routing & macros → Delegated support access**, select the default staff role or a ticket type’s staff override. Choose permissions and select **Save access**. Staff can refresh the dashboard to discover their server.

@@ -23,7 +23,7 @@ it("creates all application tables and enables foreign keys", () => {
   ).pluck().all();
   expect(tables).toEqual([
     "dashboard_grants", "forum_resolution_links", "forum_rules", "forum_triggered_posts", "guild_settings", "migrated_status_guilds", "monitor_checks",
-    "monitors", "self_role_changes", "self_role_panels", "self_role_settings", "status_monitors", "ticket_macros", "ticket_mentions", "ticket_metadata_events", "ticket_notes", "ticket_ownership_events", "ticket_panels", "ticket_tag_links", "ticket_tags", "ticket_types", "tickets", "transcript_index", "transcript_search", "web_sessions",
+    "monitors", "self_role_changes", "self_role_panels", "self_role_settings", "servers", "status_monitors", "ticket_macros", "ticket_mentions", "ticket_metadata_events", "ticket_notes", "ticket_ownership_events", "ticket_panels", "ticket_tag_links", "ticket_tags", "ticket_types", "tickets", "transcript_index", "transcript_search", "web_sessions",
   ]);
   expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
 });

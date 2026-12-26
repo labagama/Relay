@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { type Access, type dashboardAccess, permitted } from "./access.js";
-import { type Client, type Guild, type GuildMember } from "discord.js";
+import { type Client, type Guild, type GuildMember, PermissionFlagsBits } from "discord.js";
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, getSignedCookie, setCookie, setSignedCookie } from "hono/cookie";
 import type { WebSession, sessionRepository } from "../db/sessions.js";
@@ -12,6 +12,7 @@ export interface WebConfig {
   clientSecret?: string;
   publicUrl?: string;
   sessionSecret: string;
+  ownerIds?: readonly string[];
 }
 
 const discord = "https://discord.com/api/v10";
@@ -72,7 +73,7 @@ export async function readSession(c: Context<WebEnv>, sessions: ReturnType<typeo
 }
 
 export function registerAuth(app: Hono<WebEnv>, client: Client, sessions: ReturnType<typeof sessionRepository>,
-  { publicUrl, clientId, clientSecret, sessionSecret }: WebConfig, policy: ReturnType<typeof dashboardAccess>) {
+  { publicUrl, clientId, clientSecret, sessionSecret, ownerIds = [] }: WebConfig, policy: ReturnType<typeof dashboardAccess>, approved: (guild: string) => boolean) {
   const cookie = { path: "/", httpOnly: true, sameSite: "Lax", secure: !!publicUrl?.startsWith("https://") } as const;
   const redirect_uri = publicUrl + "/auth/callback";
   const authorize = "https://discord.com/oauth2/authorize?";
@@ -80,7 +81,7 @@ export function registerAuth(app: Hono<WebEnv>, client: Client, sessions: Return
 
   app.get("/auth/login", c => {
     if (!publicUrl || !clientSecret) return c.json({ error: "Login disabled" }, 503);
-    const state = randomToken();
+    const state = randomToken() + (c.req.query("next") === "admin" ? ".admin" : "");
     setCookie(c, "relay_state", state, { ...cookie, maxAge: 600 });
     return c.redirect(authorize + new URLSearchParams({
       client_id: clientId, response_type: "code", scope: "identify guilds", redirect_uri, state,
@@ -119,7 +120,7 @@ export function registerAuth(app: Hono<WebEnv>, client: Client, sessions: Return
       expires_at: Math.floor(Date.now() / 1000) + ttl,
     });
     await setSignedCookie(c, "relay_session", token, sessionSecret, { ...cookie, maxAge: ttl });
-    return c.redirect("/");
+    return c.redirect(state.endsWith(".admin") ? "/admin" : "/");
   });
 
   app.post("/auth/logout", async c => {
@@ -145,6 +146,7 @@ export function registerAuth(app: Hono<WebEnv>, client: Client, sessions: Return
     // Bound concurrent Discord lookups even on larger installations.
     const snapshot = new Map(client.guilds.cache);
     const candidates = [...snapshot.values()];
+    const pending: string[] = [];
     const guilds: (AdminGuild & { capabilities: Access["capabilities"] })[] = [];
     for (let i = 0; i < candidates.length; i += 5) {
       const batch = candidates.slice(i, i + 5);
@@ -154,13 +156,16 @@ export function registerAuth(app: Hono<WebEnv>, client: Client, sessions: Return
         const member = members[index];
         if (member) {
           const { capabilities } = policy.resolve(guild, member);
-          if (!Object.values(capabilities).some(Boolean)) return;
+          if (!Object.values(capabilities).some(Boolean)) {
+            if (!approved(guild.id) && member.permissions.has(PermissionFlagsBits.ManageGuild)) pending.push(guild.name);
+            return;
+          }
           guilds.push({ capabilities, id: guild.id, name: guild.name, icon: guild.icon, permissions: member.permissions.bitfield.toString() });
         }
       });
     }
     return c.json({
-      user: { id: user_id, username, avatar }, inviteUrl,
+      user: { id: user_id, username, avatar }, inviteUrl, owner: ownerIds.includes(user_id), pending,
       guilds: guilds.filter(g => client.guilds.cache.get(g.id) === snapshot.get(g.id)),
     });
   });

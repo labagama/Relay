@@ -42,7 +42,7 @@ export function dueActions(ticket: Ticket, settings: GuildSettings, now: number)
 
 async function processTicket(client: Client<true>, store: TicketStore, row: Ticket) {
   const guild = client.guilds.cache.get(row.guild_id);
-  if (!guild || guild.available === false) return;
+  if (!guild || guild.available === false || !store.servers.approved(guild.id)) return;
   const initial = store.settings.get(row.guild_id);
   const scheduled = initial && Object.values(dueActions(row, initial, Date.now())).some(Boolean);
   if (!scheduled && guild.channels.cache.has(row.channel_id)) return;

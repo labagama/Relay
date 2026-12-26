@@ -5,7 +5,7 @@ type Capability = "work" | "archive" | "reporting";
 type Grant = Record<Capability | "deleted", number> & { role_id: string };
 type ScopeRow = { id: number; channel_id: string; status: string; channel_deleted: number; staff: string | null };
 
-export function dashboardAccess(db: Database.Database) {
+export function dashboardAccess(db: Database.Database, approved: (guild: string) => boolean = () => true) {
   const list = db.prepare<[string], Grant>(
     "SELECT role_id,work,archive,reporting,deleted FROM dashboard_grants WHERE guild_id=? ORDER BY role_id");
   const save = db.prepare(`INSERT INTO dashboard_grants(guild_id,role_id,work,archive,reporting,deleted)
@@ -19,8 +19,9 @@ export function dashboardAccess(db: Database.Database) {
   const one = db.prepare<[string, number], ScopeRow>(query + " AND t.id=?");
   const rows = db.prepare<[string, string, string], ScopeRow>(query + " AND t.status IN (?,?)");
   function resolve(guild: Guild, member: GuildMember) {
-    const configure = member.permissions.has(PermissionFlagsBits.ManageGuild);
-    const grants = new Map(list.all(guild.id).filter(g =>
+    const active = approved(guild.id);
+    const configure = active && member.permissions.has(PermissionFlagsBits.ManageGuild);
+    const grants = new Map((active ? list.all(guild.id) : []).filter(g =>
       g.role_id !== guild.id && member.roles?.cache.has(g.role_id)).map(g => [g.role_id, g]));
     const has = (key: Capability) => configure || [...grants.values()].some(g => g[key] === 1);
     const capabilities = { configure, work: has("work"), archive: has("archive"), reporting: has("reporting") };

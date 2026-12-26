@@ -157,6 +157,18 @@ it.each(["/api/me", "/api/guilds/1/resources", "/api/guilds/1/settings", "/api/u
     expect((await ctx.app.request(path)).status).toBe(401);
   });
 
+it("serves the admin page but guards its data and returns there after login", async () => {
+  const page = await ctx.app.request("/admin");
+  expect(page.status).toBe(200);
+  expect(await page.text()).toContain("Relay admin");
+  expect((await ctx.app.request("/api/admin/servers")).status).toBe(401);
+  expect((await ctx.app.request("/api/admin/servers", { headers: { cookie: await login() } })).status).toBe(403);
+  const state = async (path: string) =>
+    new URL((await ctx.app.request(path)).headers.get("location")!).searchParams.get("state");
+  expect(await state("/auth/login?next=admin")).toMatch(/^[a-f0-9]{64}\.admin$/);
+  expect(await state("/auth/login?next=//evil.example")).toMatch(/^[a-f0-9]{64}$/);
+});
+
 it("rejects mismatched OAuth state before exchanging the code", async () => {
   vi.stubGlobal("fetch", vi.fn());
   const res = await ctx.app.request("/auth/callback?state=wrong&code=test", { headers: { cookie: "relay_state=original" } });

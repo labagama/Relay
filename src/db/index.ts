@@ -109,6 +109,12 @@ export function migrate(db: Database.Database) {
       CREATE INDEX IF NOT EXISTS sessions_by_expiry ON web_sessions(expires_at);
     `);
 
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='servers'").get()) {
+      // Servers that already use Relay stay approved when it starts asking.
+      db.exec(`CREATE TABLE servers (guild_id TEXT PRIMARY KEY NOT NULL, approved INTEGER NOT NULL CHECK (approved IN (0,1)));
+        INSERT INTO servers SELECT guild_id, 1 FROM guild_settings UNION SELECT guild_id, 1 FROM tickets;`);
+    }
+
     const columns = db.prepare<[string], { name: string }>("SELECT name FROM pragma_table_info(?)");
     if (!columns.all("ticket_panels").some(c => c.name === "appearance_json")) {
       db.exec("ALTER TABLE ticket_panels ADD COLUMN appearance_json TEXT NOT NULL DEFAULT '{}'");

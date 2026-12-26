@@ -990,7 +990,7 @@ async function show(index = current, saved) {
 }
 
 async function start() {
-  const { user, guilds, inviteUrl } = await request('/api/me');
+  const { user, guilds, inviteUrl, owner, pending } = await request('/api/me');
   const saved = takeDashboard(user.id, guilds);
   if (sessionStorage.getItem('inviteRelay')) {
     sessionStorage.removeItem('inviteRelay');
@@ -1010,11 +1010,14 @@ async function start() {
     } catch (error) { notify(error.message, true); }
   }));
   $('#invite').href = inviteUrl;
+  const adminLink = () => el('a', { className: 'admin-link', href: '/admin' }, 'Admin');
+  if (owner) $('#invite').before(adminLink());
+  const waiting = pending.length ? el('p', {}, 'Waiting for Relay’s owner to approve: ' + pending.join(', ')) : '';
   $('header').hidden = false;
   health();
   if (!guilds.length) {
     $('.switcher').hidden = true;
-    welcome.replaceChildren(el('h1', {}, 'No servers available'),
+    welcome.replaceChildren(el('h1', {}, 'No servers available'), waiting, owner ? adminLink() : '',
       el('p', {}, 'Add Relay to a server you manage, then refresh this page.'),
       el('a', { className: 'primary', href: inviteUrl, target: '_blank', rel: 'noopener' }, 'Add Relay to Discord'));
     return;
@@ -1023,8 +1026,9 @@ async function start() {
   guild.hidden = false;
   guild.add(new Option('All servers', ''));
   const grid = div('grid');
-  servers.append(el('h1', {}, 'Select a server'), el('p', {}, 'Choose a Discord server to manage.'), grid,
+  servers.append(el('h1', {}, 'Select a server'), el('p', {}, 'Choose a Discord server to manage.'), waiting, grid,
     el('a', { className: 'invite', href: inviteUrl, target: '_blank', rel: 'noopener' }, '+ Invite Relay'));
+  if (owner) servers.append(' ', adminLink());
   for (const g of guilds) {
     permissions.set(g.id, g.capabilities);
     guild.add(new Option(g.name, g.id));

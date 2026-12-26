@@ -533,3 +533,8 @@ strong { font-weight: 650 }
 
 .split > .card { background: none; border: 0; padding: 0 } .split { gap: 64px }
 @media (max-width: 980px) { .split { gap: 36px } }
+#servers > h2 { margin: 32px 0 10px }
+.admin-link { font-size: 13px; color: var(--secondary) } .admin-link:hover { color: var(--text); text-decoration: underline }
+@media (max-width: 680px) { .bar .admin-link { display: none } }
+.type button { flex: none }
+.bar:has(.tabs[hidden]) #health { margin-left: auto }

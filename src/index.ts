@@ -8,7 +8,7 @@ import { createApp } from "./web/server.js";
 import { handleRole } from "./interactions/roles.js";
 import { startMonitorPoller } from "./services/monitorPoller.js";
 import { createTicketStore, handleTicket } from "./interactions/tickets.js";
-import { Client, Events, GatewayIntentBits, Partials, Routes } from "discord.js";
+import { Client, Events, GatewayIntentBits, MessageFlags, Partials, Routes } from "discord.js";
 import { commands } from "./commands/index.js";
 import { config } from "./config.js";
 import { openDatabase } from "./db/index.js";
@@ -55,9 +55,11 @@ client.on(Events.MessageUpdate, (_, message) => {
 let stopSla: (() => Promise<void>) | undefined;
 
 let stopPolling: (() => Promise<void>) | undefined;
+client.on(Events.GuildCreate, guild => { store.servers.join(guild.id); });
 client.once(Events.ClientReady, ready => runDiscordTask(async () => {
+  for (const id of ready.guilds.cache.keys()) store.servers.join(id);
   stopSla = startTicketSla(ready, store);
-  stopPolling = startMonitorPoller(client, store.uptimeMonitors, config.statusPollSeconds);
+  stopPolling = startMonitorPoller(client, store.uptimeMonitors, config.statusPollSeconds, store.servers.approved);
   console.log("Relay is ready.");
   if (config.autoRegisterCommands) {
     try {
@@ -71,7 +73,9 @@ client.once(Events.ClientReady, ready => runDiscordTask(async () => {
   }
 }));
 client.on(Events.InteractionCreate, interaction => runDiscordTask(async () => {
+  const approved = !interaction.guildId || store.servers.approved(interaction.guildId);
   if (interaction.isAutocomplete()) {
+    if (!approved) return void await interaction.respond([]).catch(() => {});
     await commands.get(interaction.commandName)?.autocomplete?.(interaction, store)
       .catch(() => console.warn("Autocomplete failed."));
     return;
@@ -79,6 +83,10 @@ client.on(Events.InteractionCreate, interaction => runDiscordTask(async () => {
   if (!interaction.isChatInputCommand() && !interaction.isButton()
       && !interaction.isStringSelectMenu() && !interaction.isModalSubmit()) return;
   try {
+    if (!approved) {
+      await interaction.reply({ content: "Relay is waiting for its owner to approve this server.", flags: MessageFlags.Ephemeral });
+      return;
+    }
     if (interaction.isChatInputCommand()) {
       await commands.get(interaction.commandName)?.execute(interaction, store);
     } else if (interaction.isButton() && interaction.customId.startsWith("forum:resolve:")) {

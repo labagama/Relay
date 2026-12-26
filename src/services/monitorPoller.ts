@@ -150,7 +150,8 @@ export async function refreshMonitor(client: Client, monitors: Monitors, row: Mo
   monitors.setHash(row.id, hash);
 }
 
-export function startMonitorPoller(client: Client, monitors: Monitors, seconds: number) {
+export function startMonitorPoller(client: Client, monitors: Monitors, seconds: number,
+  approved: (guild: string) => boolean = () => true) {
   const interval = Math.min(2_147_483_647, Math.max(60, seconds) * 1000);
   let stopping = false;
   let running: Promise<void> | undefined;
@@ -164,6 +165,7 @@ export function startMonitorPoller(client: Client, monitors: Monitors, seconds: 
     let next = Infinity;
     for (const row of monitors.all()) {
       if (stopping) break;
+      if (!approved(row.guild_id)) continue;
       // Setup runs a probe immediately, which may be just before a scheduled sweep.
       const due = Date.parse(row.updated_at.replace(" ", "T") + "Z") + interval;
       if ((row.last_status !== "unknown" || row.last_payload_hash) && due > Date.now()) {

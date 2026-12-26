@@ -37,6 +37,9 @@ if (autoRegister !== "true" && autoRegister !== "false") {
   throw new Error("AUTO_REGISTER_COMMANDS must be true or false.");
 }
 
+const ownerIds = process.env.OWNER_IDS?.split(",").map(id => id.trim()).filter(Boolean) ?? [];
+if (ownerIds.some(id => !/^\d{17,20}$/.test(id))) throw new Error("OWNER_IDS must be Discord user IDs separated by commas.");
+
 const seconds = Number(process.env.STATUS_POLL_SECONDS);
 
 export const config = {
@@ -48,6 +51,7 @@ export const config = {
   sessionSecret: sessionSecret(),
   autoRegisterCommands: autoRegister === "true",
   devGuildId: process.env.DEV_GUILD_ID?.trim() || undefined,
+  ownerIds,
   dataDir: process.env.DATA_DIR?.trim() || "./data",
   statusPollSeconds: Number.isFinite(seconds) ? Math.max(60, Math.floor(seconds)) : 60,
 } as const;

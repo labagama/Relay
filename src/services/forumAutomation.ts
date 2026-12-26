@@ -28,7 +28,7 @@ export function withTag(tags: string[], tag: string, preserve: (id: string) => b
 }
 
 export function ruleFor(store: TicketStore, thread: ThreadChannel) {
-  if (thread.parent?.type !== ChannelType.GuildForum) return;
+  if (thread.parent?.type !== ChannelType.GuildForum || !store.servers.approved(thread.guildId)) return;
   return store.forumRules.list(thread.guildId).find(r => r.enabled && r.channel_id === thread.parentId);
 }
 

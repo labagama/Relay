@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="robots" content="noindex">
+  <title>Relay admin</title>
+  <link rel="icon" href="/wrench.png">
+  <link rel="stylesheet" href="/styles.css?v=11">
+  <script type="module" src="/admin.js?v=1"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap bar">
+      <a class="brand" href="/"><img src="/wrench.png" alt="" width="34" height="34">Relay</a>
+      <a class="link" href="/">Back to the dashboard</a>
+    </div>
+  </header>
+  <main class="wrap">
+    <section>
+      <h1>Servers</h1>
+      <p>New servers do nothing until you approve them.</p>
+      <div id="servers" role="status">Loading…</div>
+    </section>
+  </main>
+  <div id="notice" role="status"></div>
+</body>
+</html>

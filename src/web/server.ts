@@ -14,12 +14,13 @@ import { noteItem } from "../services/inboxBus.js";
 import { styleArchivedTranscript, withStaffNotes } from "../services/transcript.js";
 import { readSession, registerAuth, type WebConfig, type WebEnv } from "./auth.js";
 import { dashboardAccess } from "./access.js";
+import { registerAdmin } from "./admin.js";
 import { registerApi } from "./api.js";
 
 export function createApp(client: Client, db: Database.Database, config: WebConfig, shutdown?: AbortSignal) {
   const app = new Hono<WebEnv>();
   const store = createTicketStore(db, config);
-  const policy = dashboardAccess(db);
+  const policy = dashboardAccess(db, store.servers.approved);
   app.onError((error, c) => {
     if (error instanceof HTTPException) return error.getResponse();
     if (error instanceof PanelAppearanceError || error instanceof InvalidTicketEmoji || error instanceof TicketCloseError) return c.json({ error: error.message }, 400);
@@ -68,10 +69,12 @@ export function createApp(client: Client, db: Database.Database, config: WebConf
         && origin !== new URL(config.publicUrl).origin) return c.json({ error: "Invalid origin" }, 403);
     await next();
   });
-  registerAuth(app, client, store.webSessions, config, policy);
+  registerAuth(app, client, store.webSessions, config, policy, store.servers.approved);
   app.use("/api/*", bodyLimit({ maxSize: 65536 }));
+  registerAdmin(app, client, store, config.ownerIds);
   registerApi(app, db, store, policy, shutdown);
   const root = join(import.meta.dirname, "public");
+  app.get("/admin", serveStatic({ root, path: "admin.html", onFound: (_, c) => { c.header("Cache-Control", "no-store"); } }));
   if (existsSync(root)) app.get("*", serveStatic({
     root,
     onFound: (path, c) => { c.header("Cache-Control", path.endsWith(".woff2") ? "public, max-age=31536000" : "no-store"); },
