@@ -6,6 +6,7 @@ import { serverRepository } from "../src/db/servers.js";
 import { createTicketStore } from "../src/interactions/tickets.js";
 import { dashboardAccess } from "../src/web/access.js";
 import { registerAdmin } from "../src/web/admin.js";
+import { registerServer } from "../src/services/ownerAlerts.js";
 import type { WebEnv } from "../src/web/auth.js";
 
 let db: ReturnType<typeof openDatabase>;
@@ -68,4 +69,23 @@ it("gives even administrators no dashboard access to an unapproved server", () =
   expect(resolve()).toEqual([false, false, false, false]);
   store.servers.set("1", true);
   expect(resolve()).toEqual([true, true, true, true]);
+});
+
+it("messages owners once per waiting server, even if one owner is unreachable", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const store = createTicketStore(db, { dataDir: ".", publicUrl: "https://relay.example", ownerIds: ["a", "b"] });
+  const send = vi.fn(async (_id: string, _message: { content: string }) => {}).mockRejectedValueOnce(new Error("Closed DMs"));
+  const client = { users: { send } } as unknown as Client;
+  const guild = { id: "1", name: "My *server*", memberCount: 5 };
+  await registerServer(client, store, guild, ["a", "b"]);
+  await registerServer(client, store, guild, ["a", "b"]);
+  expect(send.mock.calls.map(([id]) => id)).toEqual(["a", "b"]);
+  expect(send.mock.calls[1][1].content).toBe(
+    "**My \\*server\\*** (5 members) added Relay and is waiting for approval.\nhttps://relay.example/admin");
+  expect(warn).toHaveBeenCalledOnce();
+  warn.mockRestore();
+  store.servers.set("2", true);
+  await registerServer(client, store, { ...guild, id: "2" }, ["a", "b"]);
+  await registerServer(client, createTicketStore(db), { ...guild, id: "3" });
+  expect(send).toHaveBeenCalledTimes(2);
 });

@@ -179,7 +179,7 @@ it("rejects mismatched OAuth state before exchanging the code", async () => {
 it("requires both admin rights and current bot membership", async () => {
   const headers = { cookie: await login() };
   const me = await ctx.app.request("/api/me", { headers });
-  expect(await me.json()).toMatchObject({ user: { id: "42" }, guilds: [{ id: "1" }], inviteUrl: expect.any(String) });
+  expect(await me.json()).toMatchObject({ user: { id: "42" }, guilds: [{ id: "1" }], inviteUrl: expect.stringContaining("permissions=") });
   for (const id of ["2", "3"]) {
     expect((await ctx.app.request("/api/guilds/" + id + "/settings", { headers, method: "PUT" })).status).toBe(403);
   }

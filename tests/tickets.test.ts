@@ -314,6 +314,8 @@ it("shows intake before deferral, routes overrides, stores answers and blocks du
     parent: "override", name: "ticket-general-support-alex-123456",
     permissionOverwrites: expect.arrayContaining([expect.objectContaining({ id: "team" })]),
   }));
+  // Discord only accepts this overwrite from administrators.
+  expect(JSON.stringify(vi.mocked(guild.channels.create).mock.calls)).not.toContain("ManageRoles");
   expect(channel.send.mock.calls[0][0].embeds[0].toJSON()).toMatchObject({
     description: expect.stringContaining("Hello"), fields: [{ name: "Details", value: "Help" }],
   });

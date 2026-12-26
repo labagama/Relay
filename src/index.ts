@@ -6,6 +6,7 @@ import { recordTicketMessage, startTicketSla } from "./services/ticketSla.js";
 import { serve } from "@hono/node-server";
 import { createApp } from "./web/server.js";
 import { handleRole } from "./interactions/roles.js";
+import { registerServer } from "./services/ownerAlerts.js";
 import { startMonitorPoller } from "./services/monitorPoller.js";
 import { createTicketStore, handleTicket } from "./interactions/tickets.js";
 import { Client, Events, GatewayIntentBits, MessageFlags, Partials, Routes } from "discord.js";
@@ -55,9 +56,9 @@ client.on(Events.MessageUpdate, (_, message) => {
 let stopSla: (() => Promise<void>) | undefined;
 
 let stopPolling: (() => Promise<void>) | undefined;
-client.on(Events.GuildCreate, guild => { store.servers.join(guild.id); });
+client.on(Events.GuildCreate, guild => runDiscordTask(() => registerServer(client, store, guild, config.ownerIds)));
 client.once(Events.ClientReady, ready => runDiscordTask(async () => {
-  for (const id of ready.guilds.cache.keys()) store.servers.join(id);
+  for (const guild of ready.guilds.cache.values()) runDiscordTask(() => registerServer(client, store, guild, config.ownerIds));
   stopSla = startTicketSla(ready, store);
   stopPolling = startMonitorPoller(client, store.uptimeMonitors, config.statusPollSeconds, store.servers.approved);
   console.log("Relay is ready.");

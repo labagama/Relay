@@ -148,7 +148,8 @@ async function openTicket(i: Interaction, store: TicketStore, category: string, 
       { id: i.guildId, type: OverwriteType.Role, deny: ["ViewChannel"] },
       { id: staff, type: OverwriteType.Role, allow: [...access] },
       { id: i.user.id, type: OverwriteType.Member, allow: [...access] },
-      { id: i.client.user.id, type: OverwriteType.Member, allow: [...access, "ManageChannels", "ManageRoles", "EmbedLinks"] },
+      // Discord rejects ManageRoles here unless the bot is an administrator. Its server role already covers it.
+      { id: i.client.user.id, type: OverwriteType.Member, allow: [...access, "ManageChannels", "EmbedLinks"] },
     ],
   });
   try {

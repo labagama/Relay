@@ -32,7 +32,7 @@ For a bot-only installation, set `DISCORD_TOKEN` and `DISCORD_CLIENT_ID` and ski
    ${PUBLIC_URL}/auth/callback
    ```
    Example: `https://relay.example.com/auth/callback`
-5. Invite Relay with the `bot` and `applications.commands` scopes and permissions to **View Channels**, **Send Messages**, **Embed Links**, **Attach Files**, **Read Message History**, **Manage Channels**, and **Manage Roles**. For forum automation, grant **Add Reactions** and **Send Messages in Threads**. Filtering reactions requires **Manage Messages**. Tagging, locking and archiving posts require **Manage Threads**.
+5. Invite Relay with the `bot` and `applications.commands` scopes and permissions to **View Channels**, **Send Messages**, **Embed Links**, **Attach Files**, **Read Message History**, **Manage Channels**, and **Manage Roles**. For forum automation, grant **Add Reactions** and **Send Messages in Threads**. Filtering reactions requires **Manage Messages**. Tagging, locking and archiving posts require **Manage Threads**. The dashboard’s invite link asks for all of these. Relay does not need **Administrator**.
 
 ## Docker Quickstart
 
@@ -82,7 +82,7 @@ For a bot-only installation, set `DISCORD_TOKEN` and `DISCORD_CLIENT_ID` and ski
 
 ### Approve servers
 
-Hosting Relay for other people? Set `OWNER_IDS` in `.env` to your Discord user ID (separate several with commas) and restart. New servers then do nothing until an owner approves them at `PUBLIC_URL/admin`, where you can also turn Relay off in a server or make it leave. Servers already using Relay stay approved. Leave `OWNER_IDS` blank to allow every server.
+Hosting Relay for other people? Set `OWNER_IDS` in `.env` to your Discord user ID (separate several with commas) and restart. New servers then do nothing until an owner approves them. Relay messages the owners when one is added. Approve it at `PUBLIC_URL/admin`, where you can also turn Relay off in a server or make it leave. Servers already using Relay stay approved. Leave `OWNER_IDS` blank to allow every server.
 
 ### Delegate support access
 

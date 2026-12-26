@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { type Access, type dashboardAccess, permitted } from "./access.js";
-import { type Client, type Guild, type GuildMember, PermissionFlagsBits } from "discord.js";
+import { type Client, type Guild, type GuildMember, PermissionFlagsBits, PermissionsBitField } from "discord.js";
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, getSignedCookie, setCookie, setSignedCookie } from "hono/cookie";
 import type { WebSession, sessionRepository } from "../db/sessions.js";
@@ -16,6 +16,10 @@ export interface WebConfig {
 }
 
 const discord = "https://discord.com/api/v10";
+// Everything tickets, panels, self-roles, monitors and forum automation need, without Administrator.
+const invitePermissions = new PermissionsBitField(["ViewChannel", "SendMessages", "SendMessagesInThreads", "EmbedLinks",
+  "AttachFiles", "ReadMessageHistory", "AddReactions", "ManageMessages", "ManageThreads", "ManageChannels", "ManageRoles",
+]).bitfield.toString();
 const ttl = 7 * 86400;
 const randomToken = () => randomBytes(32).toString("hex");
 type AdminGuild = WebSession["guilds"][number];
@@ -77,7 +81,9 @@ export function registerAuth(app: Hono<WebEnv>, client: Client, sessions: Return
   const cookie = { path: "/", httpOnly: true, sameSite: "Lax", secure: !!publicUrl?.startsWith("https://") } as const;
   const redirect_uri = publicUrl + "/auth/callback";
   const authorize = "https://discord.com/oauth2/authorize?";
-  const inviteUrl = authorize + new URLSearchParams({ client_id: clientId, scope: "bot applications.commands" });
+  const inviteUrl = authorize + new URLSearchParams({
+    client_id: clientId, scope: "bot applications.commands", permissions: invitePermissions,
+  });
 
   app.get("/auth/login", c => {
     if (!publicUrl || !clientSecret) return c.json({ error: "Login disabled" }, 503);
