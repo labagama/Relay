@@ -28,7 +28,8 @@ function setup() {
     ...await guild.members.fetch(), permissions: new PermissionsBitField(),
   }) } };
   const cache = new Map([["1", guild], ["2", other]]);
-  const client = { isReady: () => false, guilds: { cache } } as unknown as Client;
+  const client = { isReady: () => false, guilds: { cache }, users: { cache: new Map() } } as unknown as Client;
+  for (const item of cache.values()) Object.assign(item, { client });
   const config = {
     dataDir, clientId: "123", clientSecret: "test", sessionSecret: "secret", publicUrl: "https://relay.example",
   };

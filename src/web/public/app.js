@@ -1695,9 +1695,9 @@ function caseCard(ticket) {
   };
   return el('article', { className: 'case-card' },
     el('strong', {}, '#' + ticket.id + ' · ' + (ticket.type_name || 'Deleted or unspecified type')),
-    el('small', {}, 'Opened ' + date(ticket.created_at) + ' by ' + ticket.opener_id),
-    el('small', {}, 'Owner · ' + (ticket.claimed_by || 'Unassigned')),
-    div('', 'Closed ' + date(ticket.closed_at) + ' by ' + (ticket.closed_by || 'unknown user')),
+    el('small', {}, 'Opened ' + date(ticket.created_at) + ' by ' + ticket.opener_name),
+    el('small', {}, 'Owner · ' + (ticket.owner_name || 'Unassigned')),
+    div('', 'Closed ' + date(ticket.closed_at) + ' by ' + (ticket.closer_name || 'unknown user')),
     div('', 'Reason · ' + (ticket.close_reason || 'No reason recorded')),
     ...(ticket.snippet ? [div('case-snippet', ticket.snippet.replaceAll('&lt;', '<').replaceAll('&gt;', '>')
       .replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&amp;', '&'))] : []),

@@ -354,7 +354,7 @@ it("resolves ticket identities, references, mentions and media", async () => {
     { canEdit: false, attachments: [{ isImage: true, contentType: "image/png" }],
       embeds: [{ title: "title", imageUrl: "image" }], stickers: [{ name: "wave" }] },
     { replyTo: { id: "9", authorName: "Pat", preview: "@Pat #help" } },
-    { kind: "event", authorName: "55", content: "Owner changed from Unassigned to 55" },
+    { kind: "event", authorName: "Sam", content: "Owner changed from Unassigned to Sam" },
   ]);
 });
 
@@ -496,8 +496,9 @@ it("separates same-opener histories by guild and loads handovers only on demand"
   store.ticketNotes.add({ guild_id: "1", ticket_id: previous.id, author_id: "42", author_name: "Alex",
     content: "private handover" }, [], true);
   db.exec("INSERT INTO ticket_ownership_events(guild_id,ticket_id,version,actor_id,new_owner) VALUES ('1',3,1,'42','43')");
+  ctx.guild.members.cache.set("77", { user: { username: "Pat" } });
   const result = await (await request("closed?opener=77")).json();
-  expect(result).toMatchObject({ tickets: [{ id: 3 }] });
+  expect(result).toMatchObject({ tickets: [{ id: 3, opener_name: "Pat" }] });
   expect(JSON.stringify(result)).not.toContain("private handover");
   expect((await app.request(base + "closed/3/history")).status).toBe(401);
   for (const id of [1, 2]) expect((await request("closed/" + id + "/history")).status).toBe(404);

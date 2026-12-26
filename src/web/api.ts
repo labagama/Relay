@@ -227,7 +227,10 @@ export function registerApi(app: Hono<WebEnv>, db: Database.Database, store: Tic
       invalid("Enter a phrase with letters or numbers, up to 200 characters");
     const result = closedCases(db, guild, { scope: c.var.access.scope("archive"), page, search, phrase, from, until: to === undefined ? undefined : to + 86400,
       opener: q.opener, owner: q.owner, closer: q.closer, type: q.type, tag: q.tag?.normalize("NFKC").trim().replace(/\s+/gu, " ") });
-    const tickets = await Promise.all(result.tickets.map(async ({ transcript_token: token, snippet, ...ticket }) => {
+    const user = await names(c.var.guild, result.tickets.flatMap(t => [t.opener_id, t.claimed_by, t.closed_by]));
+    const tickets = await Promise.all(result.tickets.map(async ({ transcript_token: token, snippet, ...row }) => {
+      const ticket = { ...row, opener_name: user(row.opener_id).name,
+        owner_name: row.claimed_by && user(row.claimed_by).name, closer_name: row.closed_by && user(row.closed_by).name };
       if (!token) return { ...ticket, unavailable: "No transcript recorded" };
       if (!/^[a-f0-9]{32}$/.test(token)) return { ...ticket, unavailable: "Invalid transcript reference" };
       const file = await lstat(join(store.dataDir, "transcripts", token + ".html")).catch(() => null);
@@ -245,15 +248,15 @@ export function registerApi(app: Hono<WebEnv>, db: Database.Database, store: Tic
   });
 
   const archived = db.prepare("SELECT 1 FROM tickets WHERE guild_id=? AND id=? AND status='closed'");
-  api.get("/tickets/closed/:ticketId/history", c => {
+  api.get("/tickets/closed/:ticketId/history", async c => {
     const guild = c.var.guild.id;
     const ticket = Number(c.req.param("ticketId"));
     if (!Number.isSafeInteger(ticket) || !archived.get(guild, ticket) || !c.var.access.allows(ticket, "archive")) return c.notFound();
     const notes = store.ticketNotes.list(guild, ticket).map(n => ({
       author: n.author_name, content: n.content, created_at: n.created_at,
     }));
-    const transfers = metadata.history.all({ guild, ticket }).filter(e => e.id.startsWith("owner-"))
-      .map(e => ({ author: e.actor_id, content: e.content, created_at: e.created_at }));
+    const transfers = (await ticketEvents(c.var.guild, ticket)).filter(e => e.id.startsWith("owner-"))
+      .map(e => ({ author: e.author.name, content: e.content, created_at: e.created_at }));
     return c.json([...notes, ...transfers].sort((a, b) => a.created_at.localeCompare(b.created_at)));
   });
 
@@ -278,6 +281,25 @@ export function registerApi(app: Hono<WebEnv>, db: Database.Database, store: Tic
     const user = guild.members.cache?.get(id)?.user ?? users.cache.get(id)
       ?? await users.fetch?.(id).catch(() => null);
     return { name: user?.username ?? "Unknown user", avatar: user?.displayAvatarURL?.() ?? null };
+  }
+
+  // Look up each account once. Keep the ID when Discord no longer knows it.
+  async function names(guild: Guild, ids: (string | null)[]) {
+    const unique = [...new Set(ids.filter(id => id !== null))];
+    const found = await Promise.all(unique.map(id => identity(guild, id)));
+    const map = new Map(unique.map((id, i) => [id, found[i]]));
+    return (id: string) => {
+      const user = map.get(id);
+      return user && user.name !== "Unknown user" ? user : { name: id, avatar: user?.avatar ?? null };
+    };
+  }
+  async function ticketEvents(guild: Guild, ticket: number) {
+    const rows = metadata.history.all({ guild: guild.id, ticket });
+    // Only ownership events contain account IDs. Tag names may be numbers too.
+    const owners = (row: typeof rows[number]) => row.id.startsWith("owner-") ? row.content.match(/\b\d+\b/g) ?? [] : [];
+    const user = await names(guild, rows.flatMap(row => [row.actor_id, ...owners(row)]));
+    return rows.map(row => ({ ...row, author: user(row.actor_id),
+      content: owners(row).length ? row.content.replace(/\b\d+\b/g, id => user(id).name) : row.content }));
   }
 
   const backlog = db.prepare<[string, string | null, string | null], QueueTicket>(`
@@ -347,9 +369,9 @@ export function registerApi(app: Hono<WebEnv>, db: Database.Database, store: Tic
       ids.push(user_id);
       recipients.set(note_id, ids);
     }
-    const events = metadata.history.all({ guild: ticket.guild_id, ticket: ticket.id }).map(row => {
+    const events = (await ticketEvents(c.var.guild, ticket.id)).map(row => {
       const timestamp = Date.parse(row.created_at.replace(" ", "T") + "Z");
-      return { kind: "event", id: row.id, authorName: row.actor_id, content: row.content,
+      return { kind: "event", id: row.id, authorName: row.author.name, authorAvatar: row.author.avatar, content: row.content,
         timestamp, createdAt: new Date(timestamp).toISOString() };
     });
     return c.json([...events, ...messages.map(m => messageItem(m, ticket.opener_id, messages, c.var.guild)), ...notes.map(n =>
