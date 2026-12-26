@@ -74,7 +74,7 @@ export function createApp(client: Client, db: Database.Database, config: WebConf
   const root = join(import.meta.dirname, "public");
   if (existsSync(root)) app.get("*", serveStatic({
     root,
-    onFound: (_, c) => { c.header("Cache-Control", "no-store"); },
+    onFound: (path, c) => { c.header("Cache-Control", path.endsWith(".woff2") ? "public, max-age=31536000" : "no-store"); },
   }));
   return app;
 }

@@ -57,7 +57,7 @@ function renderMessage(message: TranscriptMessage, privateNote = false) {
   const avatar = message.avatar && URL.canParse(message.avatar) && new URL(message.avatar).protocol === "https:"
     ? `<img class="avatar" src="${escapeHtml(message.avatar)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
     : `<div class="avatar" aria-hidden="true">${escapeHtml(Array.from(nickname || author)[0] ?? "?")}</div>`;
-  const badge = privateNote ? ' <small style="color:#f5a524">Private staff note</small>' : "";
+  const badge = privateNote ? ' <small style="color:#f4b942">Private staff note</small>' : "";
   return `<article>
     ${avatar}
     <div><header><strong>${tag}</strong>${badge}<time datetime="${iso}">${iso.slice(0, 19).replace("T", " ")} UTC</time></header>
@@ -67,19 +67,25 @@ function renderMessage(message: TranscriptMessage, privateNote = false) {
 
 const conversationSpacing = "article+article{padding-top:0}";
 
-// Older archives embed their own stylesheet. Update only that rule when serving them.
+// Old and new value of each color, for archives saved before the navy palette.
+const palette = [["#09090b", "#0f172a"], ["#111114", "#151e33"], ["#27272a", "#2f3a51"], ["#222228", "#222d45"],
+  ["#aaaab6", "#b0b9ca"], ["#b4bdcb", "#b0b9ca"], ["#d4d4d8", "#dbe1ea"], ["#dddde4", "#dbe1ea"], ["#c4d9ff", "#f8fafc"],
+  ["#f4f4f5", "#f8fafc"], ["#83e5c4", "#b0b9ca"], ["#12332c", "#222d45"]];
+
+// Older archives embed their own stylesheet. Update only its colors and dividers when serving them.
 export function styleArchivedTranscript(html: string) {
   const divider = "article+article{border-top:1px solid #25252c}";
   const start = html.indexOf("<style>");
   const end = html.indexOf("</style>");
   if (start < 0 || end < start) return html;
-  return html.slice(0, end).replace(divider, conversationSpacing) + html.slice(end);
+  const styles = palette.reduce((css, [from, to]) => css.replaceAll(from, to), html.slice(start, end));
+  return html.slice(0, start) + styles.replace(divider, conversationSpacing) + html.slice(end);
 }
 
 // Only augment the authorized response. The archive itself stays public.
 export function withStaffNotes(html: string, notes: readonly TranscriptMessage[]) {
   if (!notes.length) return html;
-  const section = `<h2 style="color:#f5a524">Staff notes · Private</h2>
+  const section = `<h2 style="color:#f4b942">Staff notes · Private</h2>
 <section>${notes.map(message => renderMessage(message)).join("\n")}</section>`;
   // Saved HTML is the only message history available after the channel is deleted.
   const sorted = notes.toSorted((a, b) => a.timestamp - b.timestamp);
@@ -112,30 +118,30 @@ export function buildTranscript(ticket: TranscriptMetadata, messages: readonly T
 <title>Relay · Ticket #${ticket.id}</title>
 <style>
 *{box-sizing:border-box}
-body{margin:0;background:#09090b;color:#f4f4f5;font:15px/1.6 system-ui,sans-serif;color-scheme:dark}
+body{margin:0;background:#0f172a;color:#f8fafc;font:15px/1.6 system-ui,sans-serif;color-scheme:dark}
 main{width:min(880px,94%);margin:5vh auto;overflow-wrap:anywhere}
 header{display:flex;align-items:baseline;justify-content:space-between;gap:4px 16px;flex-wrap:wrap}
-section{background:#111114;border:1px solid #27272a;border-radius:12px;overflow:hidden}
+section{background:#151e33;border:1px solid #2f3a51;border-radius:4px;overflow:hidden}
 .summary{padding:clamp(18px,4vw,36px)}
-b,h2,dt{font:600 12px/1.5 ui-monospace,monospace;text-transform:uppercase;letter-spacing:.1em;color:#b4bdcb}
-em{font:600 12px system-ui;color:#83e5c4;background:#12332c;border-radius:20px;padding:5px 12px}
+b,h2,dt{font:600 13px/1.5 system-ui,sans-serif;color:#b0b9ca}
+em{font:600 12px system-ui;color:#b0b9ca;background:#222d45;border-radius:4px;padding:5px 12px}
 h1{font-size:clamp(22px,4vw,34px);line-height:1.2;letter-spacing:-.035em;margin:20px 0}
 dl{display:flex;gap:16px 36px;flex-wrap:wrap;margin:0}
-dt,small,time{color:#aaaab6}
+dt,small,time{color:#b0b9ca}
 dd{margin:4px 0 0;white-space:pre-wrap}
-.summary h2{border-top:1px solid #27272a;padding-top:20px;margin:24px 0 14px}
+.summary h2{border-top:1px solid #2f3a51;padding-top:20px;margin:24px 0 14px}
 .answers{display:grid;gap:14px}
-.answers dt{font:600 14px/1.5 system-ui;letter-spacing:normal;text-transform:none;color:#f4f4f5}
-.answers dd{color:#d4d4d8}
+.answers dt{font:600 14px/1.5 system-ui;color:#f8fafc}
+.answers dd{color:#dbe1ea}
 h2{margin:32px 4px 12px}
 article{display:grid;grid-template-columns:36px minmax(0,1fr);gap:14px;padding:20px clamp(14px,3vw,28px)}
 ${conversationSpacing}
-.avatar{background:#27272a;color:#fafafa;text-align:center;width:36px;border-radius:50%;font:bold 16px/36px system-ui;height:36px;text-transform:uppercase}
+.avatar{background:#2f3a51;color:#fafafa;text-align:center;width:36px;border-radius:50%;font:bold 16px/36px system-ui;height:36px;text-transform:uppercase}
 small,time{font-size:12px;font-weight:400}
 time{font-variant-numeric:tabular-nums}
-p{white-space:pre-wrap;margin:4px 0 0;color:#dddde4}
-a,span{display:inline-block;max-width:100%;margin:8px 8px 0 0;padding:5px 10px;background:#222228;color:#c4d9ff;border-radius:6px}
-.empty{text-align:center;padding:36px;color:#aaaab6}
+p{white-space:pre-wrap;margin:4px 0 0;color:#dbe1ea}
+a,span{display:inline-block;max-width:100%;margin:8px 8px 0 0;padding:5px 10px;background:#222d45;color:#f8fafc;border-radius:6px}
+.empty{text-align:center;padding:36px;color:#b0b9ca}
 </style></head>
 <body><main>
 <section class="summary"><header><b>Relay / Ticket #${ticket.id}</b><em>Closed</em></header>

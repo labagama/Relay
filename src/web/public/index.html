@@ -4,29 +4,29 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>Relay · Self-Hosted Discord Helpdesk &amp; Community Ops Platform</title>
-  <meta name="description" content="Run Relay in one Docker container with zero paywalls. Live web inbox, multi-type tickets and intake forms, hosted HTML transcripts, SLA alerts, auto-close, macros, visual forum automation, HTTP and game uptime monitors, and self-roles.">
-  <link rel="stylesheet" href="/styles.css?v=9">
-  <script type="module" src="/app.js?v=10"></script>
+  <title>Relay</title>
+  <meta name="description" content="Answer Discord tickets from the browser and set up the Relay bot.">
+  <link rel="icon" href="/wrench.png">
+  <link rel="stylesheet" href="/styles.css?v=10">
+  <script type="module" src="/app.js?v=11"></script>
 </head>
 <body>
   <header hidden>
     <div class="wrap bar">
       <a class="brand" href="/">
-        <svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true">
-          <path d="m3 5 7 7-7 7m9 0h10"/>
-        </svg>Relay
+        <img src="/wrench.png" alt="" width="34" height="34">Relay
       </a>
       <div class="switcher"><span id="icon"></span><select id="guild" aria-label="Switch server" hidden></select></div>
+      <div class="tabs" hidden>
+        <nav aria-label="Server controls"></nav>
+      </div>
+      <span id="health">Checking</span>
       <a id="invite" target="_blank" rel="noopener">Add to server ↗</a>
       <div id="account"></div>
     </div>
   </header>
   <main class="wrap">
-    <div class="tabs" hidden>
-      <nav aria-label="Server controls"></nav>
-      <span id="health">Checking</span>
-    </div>
+    <div class="subnav"></div>
     <section id="welcome" class="card">
       <noscript>Enable JavaScript to manage Relay.</noscript>
       <p role="status">Connecting to Relay…</p>

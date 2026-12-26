@@ -131,6 +131,13 @@ it("adds private notes only for a signed-in member with the current ticket staff
   expect(await view()).toBe(html);
 });
 
+it("recolors old archives without touching message text", async () => {
+  const token = "ab35".repeat(8);
+  writeFileSync(join(ctx.dataDir, "transcripts", token + ".html"), "<style>body{background:#09090b}</style><p>#09090b</p>");
+  const response = await ctx.app.request("/t/" + token);
+  expect(await response.text()).toBe("<style>body{background:#0f172a}</style><p>#09090b</p>");
+});
+
 it("removes old message dividers only from the hosted stylesheet", async () => {
   const token = "ab34".repeat(8);
   const rule = "article+article{border-top:1px solid #25252c}";

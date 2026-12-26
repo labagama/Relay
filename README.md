@@ -10,10 +10,10 @@ Run your helpdesk, community tools and uptime monitors in one Docker container w
 - **Multi-Type Tickets & Intake Forms:** Button or dropdown ticket panels, per-type category and staff role overrides, pre-ticket intake modals (up to 5 questions), `Claim` and `Close` buttons, configurable opener-can-close, and close-reason modals.
 - **Hosted Dark-Mode Transcripts:** Saves XSS-escaped HTML transcripts to `DATA_DIR/transcripts/<token>.html` and serves them at `${PUBLIC_URL}/t/:token` with strict CSP headers (falls back to `.html` attachments when `PUBLIC_URL` is unset, with optional opener DMs).
 - **Embedded Web Control Panel:** Plain HTML/CSS/JS dashboard served by Hono with Discord OAuth2 login and server-side SQLite sessions. Manage settings, ticket types, intake forms, panel publishing, transcripts, status monitors, and self-role panels.
-- **HTTP and game uptime monitors** publish Discord status messages with latency, rolling 24-hour uptime and optional outage and recovery alerts. Relay keeps seven days of checks. In **Monitors & Roles**, add a public HTTP(S) endpoint or a Minecraft Java server. Checks run at least 60 seconds apart. HTTP checks time out after five seconds, reject private addresses and do not follow redirects. Expect status 200 by default or use 0 for any 2xx response.
+- **HTTP and game uptime monitors** publish Discord status messages with latency, rolling 24-hour uptime and optional outage and recovery alerts. Relay keeps seven days of checks. In **Monitors**, add a public HTTP(S) endpoint or a Minecraft Java server. Checks run at least 60 seconds apart. HTTP checks time out after five seconds, reject private addresses and do not follow redirects. Expect status 200 by default or use 0 for any 2xx response.
   - Minecraft checks use `mcstatus.io` first and send the server address to `mcsrvstat.us` if the first check fails or reports offline. Either provider can confirm recovery immediately. The fallback can cache results for five minutes.
   - Both providers must report offline on three consecutive polls before Relay marks a server down. The first two failures and inconclusive results leave uptime and the last confirmed status unchanged. New monitors start as UNKNOWN until confirmed. An inconclusive poll resets the failure count. Minecraft latency measures the provider lookup time.
-- **Persistent Self-Roles:** In **Monitors & Roles → Self-roles**, preview a panel with up to five buttons. Customize the accent, thumbnail, banner, footer, buttons per row, and each button’s label, emoji and color. Publishing checks both the bot’s and the publisher’s role hierarchy. The default 30-second cooldown applies per member and role across all panels in the server, including older messages and panels posted with `/roles panel`. Members can choose other roles immediately. Use **Save cooldown** to change the delay to 0–3600 seconds (0 disables it).
+- **Persistent Self-Roles:** In **Self-roles**, preview a panel with up to five buttons. Customize the accent, thumbnail, banner, footer, buttons per row, and each button’s label, emoji and color. Publishing checks both the bot’s and the publisher’s role hierarchy. The default 30-second cooldown applies per member and role across all panels in the server, including older messages and panels posted with `/roles panel`. Members can choose other roles immediately. Use **Save cooldown** to change the delay to 0–3600 seconds (0 disables it).
 - **Turnkey Single-Container Docker:** Multi-stage `node:22-bookworm-slim` image (ARM64 & x86_64), non-root `node` user, named `relay_data:/app/data` volume, built-in `/health` check, log rotation, and optional Caddy HTTPS override.
 
 ## Before you start
@@ -82,7 +82,7 @@ For a bot-only installation, set `DISCORD_TOKEN` and `DISCORD_CLIENT_ID` and ski
 
 ### Delegate support access
 
-In **Tickets → Configuration → Routing, automation & macros → Delegated support access**, select the default staff role or a ticket type’s staff override. Choose permissions and select **Save access**. Staff can refresh the dashboard to discover their server.
+In **Tickets → Configuration → Routing & macros → Delegated support access**, select the default staff role or a ticket type’s staff override. Choose permissions and select **Save access**. Staff can refresh the dashboard to discover their server.
 
 - **Inbox** permits ticket actions, private notes and mentions, including bulk actions.
 - **Archive** permits closed-ticket search, transcript links and private history.
@@ -117,7 +117,7 @@ Local storage defaults to `./data`. Use `npm run dev` for watch mode or `npm run
 | `/ticket close` | Archive transcript and close the current ticket (optional reason) | Opener (if enabled), staff role or administrator |
 | `/r` | Send a saved reply in the current ticket | Ticket staff role or `Manage Channels` |
 | `/status setup` | Add a monitor with `address` and optional `type` (minecraft by default or http), `expected_status`, `channel` and `alerts` | `Manage Channels` |
-| `/status remove` | Remove a monitor by `id` from Monitors & Roles (optional for a single monitor) | `Manage Channels` |
+| `/status remove` | Remove a monitor by `id` from Monitors (optional for a single monitor) | `Manage Channels` |
 | `/roles panel` | Post a self-role panel with up to 5 toggle buttons | `Manage Roles` |
 
 ## License

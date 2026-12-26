@@ -35,15 +35,6 @@ function select(title, name, choices, value, empty) {
     if (!control.value) control.add(new Option('Unavailable · ' + value, value, false, true));
   }
   const wrapper = label(title, control);
-  if (isChannel || isRole || choices === resources?.categories) {
-    const tag = el('code');
-    control.onchange = () => {
-      tag.hidden = !control.value;
-      tag.textContent = control.value;
-    };
-    control.onchange();
-    wrapper.append(tag);
-  }
   return wrapper;
 }
 
@@ -106,26 +97,26 @@ function login() {
   $('#account').replaceChildren();
   welcome.hidden = false;
   welcome.innerHTML = `
-    <div class="band"></div>
-    <h1>Self-hosted Discord helpdesk &amp; community ops platform</h1>
-    <p>Manage tickets, forums, uptime and self-roles from one inbox and dashboard. One Docker container, zero paywalls.</p>
+    <img src="/wrench.png" alt="" width="112" height="112">
+    <h1>Relay</h1>
+    <p>Sign in to answer tickets or change how the bot works on your server.</p>
     <a class="primary" href="/auth/login">Sign in with Discord</a>
-    <a class="invite" href="/auth/login">Invite Relay ↗</a>`;
-  $('.band').append($('.brand').cloneNode(true));
+    <a class="invite" href="/auth/login">Add Relay to a server</a>`;
   // The invite URL is only available after OAuth.
   $('.invite').onclick = () => sessionStorage.setItem('inviteRelay', '1');
   $('#welcome .primary').onclick = () => sessionStorage.removeItem('inviteRelay');
 }
 
 const views = [
-  ['Inbox', inbox, 'M3 13l4-9h10l4 9v7H3zM3 13h5l2 3h4l2-3h5'],
-  ['Routing & Defaults', settings, 'M3 6h18M3 18h18M8 3v6M16 15v6'],
-  ['Ticket Types', ticketTypes, 'M3 5h18v5a2 2 0 0 0 0 4v5H3v-5a2 2 0 0 0 0-4zM15 8v2m0 4v2'],
-  ['Publish Panel', panel, 'M3 4h18v16H3zM3 10h18M10 10v10'],
-  ['Archive', transcripts, 'M5 3h14v18H5zM9 8h6M9 12h6M9 16h4'],
+  ['Inbox', inbox],
+  ['Routing & Defaults', settings],
+  ['Ticket Types', ticketTypes],
+  ['Publish Panel', panel],
+  ['Archive', transcripts],
   ['Overview', overview],
-  ['Forums', forums, 'M3 4h18v13H9l-6 4zM7 9h10M7 13h6'],
-  ['Monitors & Roles', statusMonitor, 'M2 12h5l3-9 4 18 3-9h5'],
+  ['Forums', forums],
+  ['Monitors', monitors],
+  ['Self-roles', selfRoles],
 ];
 
 const permissions = new Map();
@@ -338,7 +329,7 @@ function conversationFeed(timeline, jump, path, reply, identify, unread, read) {
     const meta = div('row byline', el('strong', {}, item.authorName));
     if (note || item.isStaffReply || item.staff || item.isBot) {
       meta.append(el('span', { className: item.isBot && !item.isStaffReply ? 'pill' : 'staff-label' },
-        item.kind === 'event' ? 'Staff activity' : note ? 'Internal note · Staff only' : item.isStaffReply || item.staff ? 'Staff' : 'Bot'));
+        item.kind === 'event' ? 'Staff activity' : note ? 'Note · only staff see this' : item.isStaffReply || item.staff ? 'Staff' : 'Bot'));
     }
     const time = new Date(item.createdAt).toTimeString().slice(0, 5);
     meta.append(el('small', {}, time));
@@ -353,7 +344,7 @@ function conversationFeed(timeline, jump, path, reply, identify, unread, read) {
         const original = cards.get('message' + quote.id);
         if (!original) return notify('Original message unavailable in this history.');
         original.scrollIntoView({ block: 'center' });
-        original.animate([{ background: 'rgba(245,165,36,.28)' }, { background: 'transparent' }], 1500);
+        original.animate([{ background: 'rgba(248,250,252,.28)' }, { background: 'transparent' }], 1500);
       }, 'quote'));
     }
     const body = messageBody(item);
@@ -435,7 +426,7 @@ async function inbox() {
     };
     const filters = div('queue-filters');
     const controls = new Map();
-    for (const [key, name] of Object.entries({ all: 'All', staff: 'Awaiting staff', customer: 'Awaiting customer',
+    for (const [key, name] of Object.entries({ all: 'All', staff: 'Needs reply', customer: 'Answered',
       overdue: 'Overdue', unassigned: 'Unassigned', mine: 'Mine' })) {
       const control = button(name, () => {
         if (key === 'mine' || key === 'unassigned') owner = owner === key ? '' : key;
@@ -464,7 +455,9 @@ async function inbox() {
     const sort = filter('sort', 'Overdue first', [['priority', 'Priority first'], ['wait', 'Longest wait']]);
     const owned = button('', () => { owner = ''; draw(); });
     const mentions = button('Mentions', () => { choices.mentions = !choices.mentions; draw(); });
-    const extra = div('queue-options', priority.field, tag.field, type.field, sort.field, mentions, owned);
+    const more = el('summary', {}, 'Sort and filter');
+    const extra = el('details', { className: 'queue-more' }, more,
+      div('queue-options', priority.field, tag.field, type.field, sort.field, mentions, owned));
     const catalog = el('datalist', { id: 'guild-tags' });
     const picked = new Map();
     const selection = el('small', { role: 'status' });
@@ -625,6 +618,8 @@ async function inbox() {
       for (const [key, control] of controls)
         control.setAttribute('aria-pressed', String(key === response || key === owner));
       queue.replaceChildren();
+      const active = Object.values(choices).filter(Boolean).length + (owner && !(owner in rules) ? 1 : 0);
+      more.textContent = 'Sort and filter' + (active ? ' · ' + active + ' on' : '');
       const query = search.value.trim().toLowerCase();
       mentions.setAttribute('aria-pressed', String(!!choices.mentions));
       mentions.textContent = 'Mentions · ' + tickets.filter(t => t.unreadMentions.length).length + ' unread';
@@ -643,13 +638,12 @@ async function inbox() {
         row.setAttribute('aria-pressed', String(t.id === selected));
         row.dataset.ticket = t.id;
         const status = el('small', { className: t.overdue ? 'overdue' : '' },
-          t.overdue ? 'Overdue' : t.waiting ? 'Awaiting staff' : 'Awaiting customer');
-        row.append(div('row', avatar(t.openerUsername, t.openerAvatar), el('code', {}, '#' + t.id),
-          el('strong', {}, t.openerUsername), el('small', {}, relativeTime(t.lastMessageAt || t.createdAt))),
+          t.overdue ? 'Overdue' : t.waiting ? 'Needs reply' : 'Answered');
+        row.append(div('row', el('strong', {}, t.openerUsername), el('span', { className: 'number' }, '#' + t.id),
+          el('small', {}, relativeTime(t.lastMessageAt || t.createdAt))),
           div('snippet', t.lastMessagePreview || 'Preview unavailable'),
-          div('row', el('span', { className: 'pill' }, t.ticketTypeName), status),
-          div('row', div('snippet', ownerName(t)), el('small', {}, 'Opened ' + relativeTime(t.createdAt).toLowerCase())));
-        row.append(div('snippet', [t.unreadMentions.length ? '@You' : '', t.priority, ...t.tags].filter(Boolean).join(' · ')));
+          div('row', div('snippet meta', [t.unreadMentions.length ? '@You' : '', t.ticketTypeName, ownerName(t),
+            t.priority === 'Normal' ? '' : t.priority, ...t.tags].filter(Boolean).join(' · ')), status));
         visible.add(t.id);
         const box = el('input', { type: 'checkbox', checked: picked.has(t.id), ariaLabel: 'Select ticket #' + t.id });
         box.dataset.pick = t.id;
@@ -717,8 +711,8 @@ async function inbox() {
         if (reason !== null) act('close', { reason }, close);
       });
       const discord = external('https://discord.com/channels/' + guild.value + '/' + ticket.channelId, 'Open in Discord ↗');
-      discord.className = 'primary';
-      const info = button('Context', () => {
+      discord.className = 'discord-link';
+      const info = button('Info', () => {
         workspace.classList.toggle('show-context');
         dismiss.focus();
       }, 'context-toggle');
@@ -742,7 +736,7 @@ async function inbox() {
         const tag = entry.value;
         if (await act('metadata', { tag }, add) && entry.value === tag) entry.value = '';
       };
-      context.replaceChildren(div('row', el('h2', {}, 'Context'), dismiss), label('Priority', level),
+      context.replaceChildren(div('row', el('h2', {}, 'Ticket info'), dismiss), label('Priority', level),
         el('h3', {}, 'Tags'), tags, tagForm, details, can('archive') ? previousCases(ticket.openerId) : '');
       context.scrollTop = 0;
       context.onkeydown = e => { if (e.key === 'Escape') dismiss.click(); };
@@ -809,7 +803,7 @@ async function inbox() {
       }
       const recipients = el('input', { hidden: true, value: previous?.recipients ?? '', maxLength: 110,
         ariaLabel: 'Mention eligible staff', placeholder: 'Mention staff by Discord ID, comma-separated' });
-      const toggle = segments(['Reply', 'Internal Note'], i => {
+      const toggle = segments(['Reply', 'Staff note'], i => {
         drafts[mode] = input.value;
         mode = i;
         form.classList.toggle('private', !!mode);
@@ -963,7 +957,7 @@ async function show(index = current, saved) {
   if (can('work') && index !== 0 && views[index][1] !== overview) watchQueue();
   const [title, render] = views[index];
   const config = [settings, ticketTypes, panel].includes(render);
-  const tickets = render !== forums && render !== statusMonitor;
+  const tickets = ![forums, monitors, selfRoles].includes(render);
   $('.ticket-nav').hidden = !tickets;
   $('.config-nav').hidden = !config;
   for (const item of document.querySelectorAll('nav button')) {
@@ -1048,28 +1042,26 @@ async function start() {
   guild.onchange = () => show();
   const ticketNav = el('nav', { className: 'ticket-nav', ariaLabel: 'Tickets', hidden: true });
   const configNav = el('nav', { className: 'config-nav', ariaLabel: 'Configuration', hidden: true });
-  $('.tabs').after(ticketNav, configNav);
+  $('.subnav').append(ticketNav, configNav);
   function tab(nav, render, label, group) {
     const i = views.findIndex(view => view[1] === render);
-    const [title, , path] = views[i];
+    const [title] = views[i];
     const item = button(label ?? title, () => { if (current !== i) show(i); });
     item.dataset.view = i;
     if (group) item.dataset.group = group;
-    if (nav === $('nav')) item.insertAdjacentHTML('afterbegin', `<svg width="18" height="18" viewBox="0 0 24 24" fill="none"
-      stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"
-      aria-hidden="true"><path d="${path}"/></svg>`);
     item.addEventListener('click', () => item.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
     nav.append(item);
     return item;
   }
   tab($('nav'), inbox, 'Tickets', 'tickets').append(badge);
   tab($('nav'), forums);
-  tab($('nav'), statusMonitor);
-  tab(ticketNav, overview);
+  tab($('nav'), monitors);
+  tab($('nav'), selfRoles);
   tab(ticketNav, inbox);
+  tab(ticketNav, overview);
   tab(ticketNav, transcripts);
   tab(ticketNav, settings, 'Configuration', 'config');
-  tab(configNav, settings, 'Routing, automation & macros');
+  tab(configNav, settings, 'Routing & macros');
   tab(configNav, ticketTypes, 'Ticket types & forms');
   tab(configNav, panel, 'Panels');
   account = user.id;
@@ -1211,27 +1203,9 @@ async function settings() {
       });
       return 'Ticket settings saved.';
     });
-    function route(title, choices, id, prefix = '') {
-      const match = choices.find(item => item.id === id);
-      return div('', title, match ? el('code', {}, prefix + match.name) : el('small', {}, id ? 'Unavailable' : 'Not set'));
-    }
-    const count = (title, path) => {
-      const value = el('code', {}, '…');
-      api(path).then(rows => {
-        value.textContent = rows.length === 100 && path === 'transcripts' ? '100+' : rows.length;
-      }).catch(() => { value.textContent = 'Unavailable'; });
-      return div('', title, value);
-    };
     const ready = resources.categories.some(c => c.id === data.ticket_category_id)
       && resources.staffRoles.some(r => r.id === data.staff_role_id)
       && resources.logChannels.some(c => c.id === data.ticket_log_channel_id);
-    const summary = div('summary',
-      el('h2', { className: 'band' }, 'Server Overview',
-        el('code', { title: 'Ticket routing' }, ready ? 'Ready' : 'Incomplete')),
-      route('Ticket category', resources.categories, data.ticket_category_id),
-      route('Staff role', resources.staffRoles, data.staff_role_id, '@'),
-      route('Log channel', resources.logChannels, data.ticket_log_channel_id, '#'),
-      count('Ticket types', 'ticket-types'), count('Transcripts', 'transcripts'));
     function setting(wrapper, hint) {
       const [title, ...controls] = wrapper.childNodes;
       wrapper.className = 'setting';
@@ -1249,11 +1223,13 @@ async function settings() {
       el('label', { className: 'setting' }, div('', 'DM transcript to opener',
         el('small', {}, 'Send a private copy when a ticket closes.')),
         check('', 'dm', data.dm_transcript_to_opener).firstChild));
-    node.querySelector('.actions').before(el('h2', {}, 'SLA & Auto-Close'),
+    node.querySelector('.actions').before(el('h2', {}, 'Timers'),
       el('small', {}, 'Set a timer to 0 to disable it.'),
-      ...timers.map(([name, title]) => label(title, el('input', {
-        name, type: 'number', min: 0, required: true, value: data[name],
-      }))));
+      ...timers.map(([name, title]) => {
+        const row = label(title, el('input', { name, type: 'number', min: 0, required: true, value: data[name] }));
+        row.className = 'timer';
+        return row;
+      }));
     const snapshot = () => JSON.stringify([...new FormData(node)]);
     const initial = snapshot();
     const save = node.querySelector('.primary');
@@ -1265,14 +1241,15 @@ async function settings() {
     };
     node.onchange();
     page.append(el('p', {}, 'Set the defaults for new tickets and choose where transcripts go.'));
+    if (!ready) page.append(el('p', { className: 'late' }, 'Setup is not finished. Choose a ticket category, staff role and log channel.'));
     if (!resources.categories.length) page.append(el('p', {}, 'Create a category in Discord before routing new tickets.'));
-    const add = button('New macro', () => editMacro(), 'primary');
+    const add = button('New macro', () => editMacro());
     add.disabled = macros.length >= 50;
     const manager = div('card macros', div('row', el('h2', {}, 'Macros'), add),
       el('small', {}, macros.length + '/50 saved replies · Use /r in a ticket or insert a reply in Inbox.'));
     for (const m of macros) manager.append(div('row', el('code', {}, m.name),
       button('Edit', () => editMacro(m)), removeButton('Delete ' + m.name + '?', 'macros/' + m.id, 'Delete')));
-    page.append(div('routing', node, div('', summary, manager)), accessForm(grants));
+    page.append(div('routing', node, manager), accessForm(grants));
     if (saved?.editor) {
       const item = saved.editor.id ? macros.find(row => row.id === saved.editor.id) : {};
       if (item) editMacro(item, saved.editor);
@@ -1296,25 +1273,18 @@ async function ticketTypes() {
   const types = await api('ticket-types');
   ticketShortcodes ??= await api('ticket-shortcodes');
   return saved => {
-    const list = div('grid types');
+    const list = div('types');
     for (const type of types) {
-      const badges = div('badges');
-      if (type.category_id) badges.append(el('span', {}, resources.categories.find(c => c.id === type.category_id)?.name ?? 'Category override'));
-      if (type.staff_role_id) badges.append(el('span', {}, '@' + (resources.staffRoles.find(r => r.id === type.staff_role_id)?.name ?? type.staff_role_id)));
       const n = type.form_questions.length;
-      badges.append(el('span', {}, n + (n === 1 ? ' question' : ' questions')));
-      list.append(div('card type', div('', el('h2', {}, [type.emoji, type.name].filter(Boolean).join(' ')),
-        el('code', {}, '#ticket-' + type.slug + '-user')), badges,
-        div('row', button('Edit', () => editType(type)),
-          removeButton('Remove this ticket type? Existing panel buttons for it will stop working.', 'ticket-types/' + type.id, 'Delete'))));
+      list.append(div('row type', div('', el('h2', {}, [type.emoji, type.name].filter(Boolean).join(' ')),
+        el('small', {}, ['#ticket-' + type.slug + '-user',
+          type.category_id && (resources.categories.find(c => c.id === type.category_id)?.name ?? 'Category override'),
+          type.staff_role_id && '@' + (resources.staffRoles.find(r => r.id === type.staff_role_id)?.name ?? type.staff_role_id),
+          n + (n === 1 ? ' question' : ' questions')].filter(Boolean).join(' · '))),
+        button('Edit', () => editType(type)),
+        removeButton('Remove this ticket type? Existing panel buttons for it will stop working.', 'ticket-types/' + type.id, 'Delete')));
     }
-    if (!types.length) {
-      list.className = 'card empty';
-      const canvas = div('band');
-      canvas.append($('nav button:nth-child(2) svg').cloneNode(true));
-      list.append(canvas, 'Create a ticket type to start accepting requests.',
-        button('Create first ticket type', () => editType(), 'primary'));
-    }
+    if (!types.length) list.append(el('p', {}, 'No ticket types yet. Add one so members can open tickets.'));
     const heading = div('heading', div('', page.firstChild,
       el('p', {}, 'Customize routing, welcome messages, and intake forms.')),
       button('+ New ticket type', () => editType(), 'primary'));
@@ -1492,10 +1462,7 @@ function withPreview(node, render) {
   const message = div('message');
   const update = () => render(message, new FormData(node));
   node.oninput = update;
-  node.onreset = () => queueMicrotask(() => {
-    node.elements.channel_id.onchange();
-    update();
-  });
+  node.onreset = () => queueMicrotask(update);
   update();
   return div('split', node, div('preview', el('small', {}, 'Discord preview'),
     div('author', 'Relay', el('b', {}, 'APP')), message));
@@ -1545,15 +1512,15 @@ function previewPanelEmbed(embed, data) {
   if (data.get('footer')) embed.append(el('small', {}, data.get('footer')));
 }
 
-function publishForm(items, selfRoles, target = page) {
+function publishForm(items, selfRoles) {
   if (!resources.channels.length) {
-    target.append(div('card blank', 'Create a text channel in Discord to publish a panel.'));
+    page.append(div('card blank', 'Create a text channel in Discord to publish a panel.'));
     return;
   }
   const limit = selfRoles ? 5 : 25;
   const title = selfRoles ? 'Roles' : 'Ticket types';
   if (!items.length) {
-    target.append(div('card blank', selfRoles ? 'No assignable roles are available.' : 'Create a ticket type before publishing a panel.'));
+    page.append(div('card blank', selfRoles ? 'No assignable roles are available.' : 'Create a ticket type before publishing a panel.'));
     return;
   }
   const node = form(selfRoles ? 'Publish Self-Role Panel' : 'Publish panel', async (values, data) => {
@@ -1575,7 +1542,7 @@ function publishForm(items, selfRoles, target = page) {
     panelAppearance(selfRoles),
     el('fieldset', { className: 'stack' }, el('legend', {}, title + ' · up to ' + limit),
       ...items.map(item => selfRoles ? roleChoice(item) : check(item.name, 'choice', false, item.id))));
-  target.append(el('p', {}, selfRoles ? 'Post buttons that let members add or remove roles. Requires Manage Roles.'
+  page.append(el('p', {}, selfRoles ? 'Post buttons that let members add or remove roles. Requires Manage Roles.'
     : 'Post a message where members can open a ticket.'), withPreview(node, (message, data) => {
     const selected = data.getAll('choice');
     const choices = items.filter(item => selected.includes(String(item.id)));
@@ -1806,24 +1773,18 @@ async function transcripts() {
   };
 }
 
-async function statusMonitor() {
-  const [monitors, settings, shortcodes] = await Promise.all([
-    api('monitors'), api('roles/settings'), ticketShortcodes ?? api('ticket-shortcodes'),
-  ]);
-  ticketShortcodes = shortcodes;
+async function monitors() {
+  const rows = await api('monitors');
   return () => {
-    const list = div('utility monitors', el('h2', {}, 'Uptime monitors'));
-    const roles = div('utility', el('h2', {}, 'Self-roles'));
-    page.append(el('p', {}, 'Publish live status updates and let members manage their roles.'),
-      div('grid utilities', list, roles));
-    for (const row of monitors) {
+    const list = div('monitors', el('h2', {}, 'Running now'));
+    if (!rows.length) list.append(el('small', {}, 'No monitors yet.'));
+    for (const row of rows) {
       const uptime = row.uptime_24h == null ? '—' : row.uptime_24h.toFixed(2) + '%';
-      list.append(div('card monitor',
+      list.append(div('monitor',
         div('row', el('strong', {}, row.name), el('small', {}, '#' + row.id),
           el('b', { className: 'state ' + row.last_status }, row.last_status.toUpperCase())),
         el('code', {}, row.target),
-        div('badges', el('span', {}, row.last_latency_ms == null ? '—' : row.last_latency_ms + ' ms'),
-          el('span', {}, '24h uptime ' + uptime),
+        div('row', el('small', {}, (row.last_latency_ms == null ? '—' : row.last_latency_ms + ' ms') + ' · 24h uptime ' + uptime),
           removeButton('Remove this monitor and its check history?', 'monitors/' + row.id))));
     }
     const type = select('Monitor type', 'type', [
@@ -1868,17 +1829,24 @@ async function statusMonitor() {
       destination.textContent = alerts.value ? 'Outage and recovery alerts → ' + alerts.selectedOptions[0].text : 'Alerts disabled';
     };
     node.oninput();
-    list.append(node);
+    page.append(el('p', {}, 'Check a website or game server and post its status in Discord.'), div('split', node, list));
+  };
+}
+
+async function selfRoles() {
+  const [settings, shortcodes] = await Promise.all([api('roles/settings'), ticketShortcodes ?? api('ticket-shortcodes')]);
+  ticketShortcodes = shortcodes;
+  return () => {
     const cooldown = form('Save cooldown', async values => {
       await api('roles/settings', 'PUT', { cooldown_seconds: Number(values.cooldown_seconds) });
       return 'Self-role cooldown saved.';
     });
     cooldown.dataset.keepDrafts = 'true';
-    cooldown.prepend(label('Cooldown in seconds', el('input', { name: 'cooldown_seconds', type: 'number',
+    cooldown.prepend(el('h2', {}, 'Cooldown'), label('Cooldown in seconds', el('input', { name: 'cooldown_seconds', type: 'number',
       min: 0, max: 3600, required: true, value: settings.cooldown_seconds })),
       el('small', {}, 'Applies per member and role across all panels, including existing messages. Set to 0 to disable or up to 3600 seconds.'));
-    roles.append(cooldown, el('h3', {}, 'New role panel'));
-    publishForm(resources.roles, true, roles);
+    publishForm(resources.roles, true);
+    page.append(cooldown);
   };
 }
 
