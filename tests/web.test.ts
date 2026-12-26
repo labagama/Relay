@@ -1,8 +1,10 @@
+import { backfillBatch, indexTranscript } from "../src/services/transcriptSearch.js";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ChannelType, type Client, PermissionFlagsBits, PermissionsBitField } from "discord.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { openDatabase } from "../src/db/index.js";
+import { createRepositories } from "../src/db/repositories.js";
+import { migrate, openDatabase } from "../src/db/index.js";
 import { sessionRepository } from "../src/db/sessions.js";
 import { buildTranscript, saveTranscript } from "../src/services/transcript.js";
 import { createApp } from "../src/web/server.js";
@@ -90,6 +92,10 @@ it("adds private notes only for a signed-in member with the current ticket staff
     .run("1", "10", "9", "closed", token);
   db.prepare("INSERT INTO ticket_notes (ticket_id, guild_id, author_id, author_name, content) VALUES (?,?,?,?,?)")
     .run(1, "1", "42", "<Jo>", "private <script>$&");
+  const notes = createRepositories(db).ticketNotes;
+  const privateNote = { guild_id: "1", ticket_id: 1, author_id: "42", author_name: "Jo" };
+  notes.add({ ...privateNote, content: "dashboard mention" }, ["123456789012345678"]);
+  notes.add({ ...privateNote, content: "dashboard handover" }, [], true);
   const guild = cache.get("1")!;
   const member = await guild.members.fetch();
   const fetchMember = vi.spyOn(guild.members, "fetch").mockResolvedValue(member);
@@ -103,6 +109,9 @@ it("adds private notes only for a signed-in member with the current ticket staff
   member.roles.cache.set("70", {});
   const staff = await view(cookie);
   expect(staff).toContain("Staff notes");
+  expect(staff).not.toContain("dashboard mention");
+  expect(staff).not.toContain("dashboard handover");
+  expect(staff).not.toContain("123456789012345678");
   expect(staff).toContain("&lt;Jo&gt;");
   expect(staff).toContain("Private staff note");
   expect(staff).not.toContain("No messages in this ticket.");
@@ -113,6 +122,8 @@ it("adds private notes only for a signed-in member with the current ticket staff
   expect(await view(cookie)).toBe(html);
   member.roles.cache.set("71", {});
   expect(await view(cookie)).toContain("Staff notes");
+  member.permissions = new PermissionsBitField();
+  expect(await view(cookie)).toBe(html); // Staff role alone cannot read private archive notes.
   fetchMember.mockRejectedValueOnce(new Error("Discord unavailable"));
   expect(await view(cookie)).toBe(html);
   db.prepare("UPDATE web_sessions SET expires_at = ?").run(0);
@@ -229,6 +240,28 @@ it("saves settings, edits ticket types and publishes a persisted panel", async (
   expect(ctx.db.prepare("SELECT message_id FROM ticket_panels").get()).toEqual({ message_id: "99" });
   expect((await request(path, "DELETE")).status).toBe(200);
   expect((await request(path, "DELETE")).status).toBe(404);
+});
+
+it("validates, sends and saves ticket panel appearance", async () => {
+  const headers = { cookie: await login(), "Content-Type": "application/json" };
+  const post = (path: string, data: object) => ctx.app.request("/api/guilds/1/" + path,
+    { method: "POST", headers, body: JSON.stringify(data) });
+  const { id } = await (await post("ticket-types", { name: "Help" })).json();
+  const publish = (options: object) => post("panels/publish", {
+    channel_id: "10", layout: "select", title: "Support", description: "Open here", type_ids: [id], ...options,
+  });
+  for (const bad of [{ color: "red" }, { image: "file:///test" }, { thumbnail: "http://example.org" },
+    { footer: "x".repeat(2049) }, { description: "x".repeat(4096), footer: "y".repeat(2048) }])
+    expect((await publish(bad)).status).toBe(400);
+  expect(ctx.send).not.toHaveBeenCalled();
+  const appearance = { color: "#123456", footer: "Support hours", thumbnail: "https://example.org/t.png",
+    image: "https://example.org/banner.png" };
+  expect((await publish(appearance)).status).toBe(201);
+  expect(JSON.parse(JSON.stringify(ctx.send.mock.calls[0][0])).embeds[0]).toMatchObject({
+    color: 0x123456, footer: { text: appearance.footer }, thumbnail: { url: appearance.thumbnail },
+    image: { url: appearance.image },
+  });
+  expect(JSON.parse(ctx.db.prepare("SELECT appearance_json FROM ticket_panels").pluck().get() as string)).toEqual(appearance);
 });
 
 it("offers staff roles independently of self-roles and only accepts dedicated private ticket logs", async () => {
@@ -355,3 +388,97 @@ it.each(["/", "/app.js?v=2", "/refresh.js?v=2", "/inbox.js?v=2", "/styles.css?v=
     await response.text();
   },
 );
+
+it("protects the archive and handles absent, malformed and missing transcripts", async () => {
+  const { app, db } = ctx;
+  const path = "/api/guilds/1/tickets/closed";
+  const headers = { cookie: await login() };
+  expect((await app.request(path)).status).toBe(401);
+  expect((await app.request(path.replace("/1/", "/2/"), { headers })).status).toBe(403);
+  const insert = db.prepare(`INSERT INTO tickets(guild_id,channel_id,opener_id,status,closed_at,transcript_token)
+    VALUES ('1',?,'77','closed',86399,?)`);
+  insert.run("1", null);
+  insert.run("2", "../outside");
+  insert.run("3", "a".repeat(32));
+  const get = (query: string) => app.request(path + "?" + query, { headers });
+  expect(await (await get("from=1970-01-01&to=1970-01-01")).json()).toMatchObject({ tickets: [
+    { unavailable: "Transcript file unavailable" }, { unavailable: "Invalid transcript reference" },
+    { unavailable: "No transcript recorded" },
+  ] });
+  expect(await (await get("from=1970-01-02")).json()).toMatchObject({ tickets: [] });
+  for (const query of ["page=0", "to=2025-02-29", "owner=x", "from=2025-01-01&to=2024-01-01"])
+    expect((await get(query)).status).toBe(400);
+});
+
+it("resumes legacy indexing, reports guild coverage and serves only escaped public matches", async () => {
+  const { db, dataDir, app } = ctx;
+  const headers = { cookie: await login() };
+  const path = "/api/guilds/1/tickets/closed";
+  const get = async (phrase = "") => (await app.request(path + "?phrase=" + encodeURIComponent(phrase), { headers })).json();
+  const insert = db.prepare(`INSERT INTO tickets(guild_id,channel_id,opener_id,status,transcript_token)
+    VALUES(?,?,'77','closed',?)`);
+  const html = (id: number) => buildTranscript({ id, channel: "help", opener: "user", closedBy: "staff", reason: "metadata" },
+    [{ author: "author", timestamp: 1000, content: "Reset password <img onerror='bad'> " + "a".repeat(32) }]);
+  const token = await saveTranscript(dataDir, html(1));
+  insert.run("1", "1", token);
+  insert.run("1", "2", "b".repeat(32));
+  insert.run("1", "3", await saveTranscript(dataDir, "<p>Reset password</p>"));
+  insert.run("2", "4", await saveTranscript(dataDir, html(4)));
+  expect((await get()).tickets).toHaveLength(3);
+  expect(await backfillBatch(db, dataDir, 1)).toBe(1);
+  expect((await get()).coverage).toEqual({ indexed: 1, pending: 2, skipped: 0 });
+  expect(await backfillBatch(db, dataDir)).toBe(3);
+  expect(await backfillBatch(db, dataDir)).toBe(0);
+  expect(await get("reset password")).toMatchObject({
+    tickets: [{ id: 1, snippet: "Reset password &lt;img onerror=&#39;bad&#39;&gt;  " }],
+    coverage: { indexed: 1, pending: 0, skipped: 2 },
+  });
+  for (const phrase of ["metadata", "author", "a".repeat(32)]) expect((await get(phrase)).tickets).toEqual([]);
+  expect((await app.request(path + "?phrase=" + "a".repeat(201), { headers })).status).toBe(400);
+  rmSync(join(dataDir, "transcripts", token + ".html"));
+  expect((await get("reset password")).tickets).toEqual([]);
+  expect(db.prepare("SELECT rowid FROM transcript_search").pluck().all()).toEqual([4]);
+});
+
+it("keeps archive search, history and reporting separate and requires confirmed deletion plus explicit access", async () => {
+  const { db, app, cache, dataDir } = ctx;
+  const guild = cache.get("1")!;
+  guild.roles.cache.set("70", { id: "70" });
+  const headers = { cookie: await login(), "Content-Type": "application/json" };
+  const request = (path: string, method = "GET", data?: object) =>
+    app.request("/api/guilds/1/" + path, { method, headers, body: JSON.stringify(data) });
+  const manager = await guild.members.fetch();
+  const staff = { ...manager, permissions: new PermissionsBitField() };
+  staff.roles.cache.set("70", {});
+  const fetchMember = vi.spyOn(guild.members, "fetch").mockResolvedValue(manager);
+  const grant = { work: false, archive: true, reporting: false, deleted: false };
+  expect((await request("access/1", "PUT", grant)).status).toBe(400);
+  expect((await request("access/70", "PUT", grant)).status).toBe(200);
+  db.prepare("INSERT INTO guild_settings(guild_id,staff_role_id) VALUES(?,?)").run("1", "70");
+  for (const id of [1, 2]) {
+    const token = await saveTranscript(dataDir, "<p>Public</p>");
+    db.prepare(`INSERT INTO tickets(id,guild_id,channel_id,opener_id,status,closed_at,transcript_token)
+      VALUES(?,?,?,?,'closed',unixepoch(),?)`).run(id, "1", String(id + 10), "77", token);
+    indexTranscript(db, id, token, ["needle " + id]);
+  }
+  createRepositories(db).tickets.channelDeleted(1);
+  migrate(db);
+  migrate(db);
+  fetchMember.mockResolvedValue(staff);
+  const search = async () => (await request("tickets/closed?phrase=needle")).json();
+  expect(await search()).toEqual({ tickets: [], hasNext: false });
+  expect((await request("analytics")).status).toBe(403);
+  expect((await request("tickets/open")).status).toBe(403);
+  expect((await request("access/70", "PUT", { ...grant, deleted: true })).status).toBe(403);
+  fetchMember.mockResolvedValue(manager);
+  expect((await request("access/70", "PUT", { ...grant, deleted: true, reporting: true })).status).toBe(200);
+  fetchMember.mockResolvedValue(staff);
+  expect(await search()).toMatchObject({ tickets: [{ id: 1, snippet: "needle 1" }], hasNext: false });
+  expect((await request("tickets/closed/1/history")).status).toBe(200);
+  expect((await request("tickets/closed/2/history")).status).toBe(404);
+  expect(await (await request("analytics")).json()).toMatchObject({ openedInWindow: 1, closedInWindow: 1 });
+  fetchMember.mockResolvedValue(manager);
+  expect((await request("access/70", "DELETE")).status).toBe(200);
+  fetchMember.mockResolvedValue(staff);
+  expect((await request("tickets/closed")).status).toBe(403);
+});

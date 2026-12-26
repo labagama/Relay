@@ -4,7 +4,7 @@ import {
   StringSelectMenuBuilder, StringSelectMenuOptionBuilder,
 } from "discord.js";
 import type { createRepositories } from "../db/repositories.js";
-import type { TicketPanel } from "../db/panels.js";
+import type { PanelAppearance, TicketPanel } from "../db/panels.js";
 
 interface PanelRequest {
   guild: Guild;
@@ -13,10 +13,28 @@ interface PanelRequest {
   description: string;
   layout: TicketPanel["layout"];
   typeIds: number[];
+  appearance?: PanelAppearance;
+}
+
+export class PanelAppearanceError extends Error {}
+
+export function panelEmbed(title: string, description: string, appearance: PanelAppearance) {
+  const { color = "#111114", footer, thumbnail, image } = appearance;
+  if (!/^#[0-9a-f]{6}$/i.test(color)) throw new PanelAppearanceError("Use a hex color like #f5a524.");
+  const embed = new EmbedBuilder().setColor(parseInt(color.slice(1), 16)).setTitle(title).setDescription(description);
+  if (footer) embed.setFooter({ text: footer });
+  if (embed.length > 6000) throw new PanelAppearanceError("Keep title, description and footer within 6000 characters.");
+  for (const url of [thumbnail, image]) {
+    if (url && (!/^https:\/\//i.test(url) || !URL.canParse(url)))
+      throw new PanelAppearanceError("Use HTTPS image URLs.");
+  }
+  if (thumbnail) embed.setThumbnail(thumbnail);
+  if (image) embed.setImage(image);
+  return embed;
 }
 
 export async function publishPanel(
-  { guild, channelId, title, description, layout, typeIds }: PanelRequest,
+  { guild, channelId, title, description, layout, typeIds, appearance = {} }: PanelRequest,
   store: Pick<ReturnType<typeof createRepositories>, "ticketTypes" | "ticketPanels">,
 ) {
   if (!typeIds.length || typeIds.length > 25 || new Set(typeIds).size !== typeIds.length) {
@@ -49,13 +67,14 @@ export async function publishPanel(
       components.push(row);
     }
   }
+  const embed = panelEmbed(title, description, appearance);
   const channel = await guild.channels.fetch(channelId);
   if (!channel?.isSendable()) throw new Error("Choose a channel that accepts messages.");
   const message = await channel.send({
-    embeds: [new EmbedBuilder().setColor(0x111114).setTitle(title).setDescription(description)],
+    embeds: [embed],
     components,
   });
   return store.ticketPanels.create({
-    guild_id: guild.id, channel_id: channelId, message_id: message.id, title, description, layout, type_ids: typeIds,
+    guild_id: guild.id, channel_id: channelId, message_id: message.id, title, description, layout, appearance, type_ids: typeIds,
   });
 }

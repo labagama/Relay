@@ -1,3 +1,4 @@
+import { maintainSearch } from "./services/transcriptSearch.js";
 import { registerForums } from "./services/forumAutomation.js";
 import { handleForum } from "./interactions/forum.js";
 import { messageItem, publish, stopInboxStreams } from "./services/inboxBus.js";
@@ -32,6 +33,7 @@ function runDiscordTask(work: () => Promise<void>) {
   void task.then(() => activeTasks.delete(task));
 }
 
+runDiscordTask(() => maintainSearch(db, config.dataDir, signal));
 registerForums(client, store, runDiscordTask);
 client.on(Events.MessageCreate, message => {
   if (signal.aborted || !message.guildId) return;

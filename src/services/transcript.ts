@@ -39,7 +39,7 @@ interface TranscriptMetadata {
   reason: string;
 }
 
-function escapeHtml(text: string) {
+export function escapeHtml(text: string) {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 }
@@ -148,4 +148,31 @@ ${answers ? `<h2>Intake form</h2><dl class="answers">${answers}</dl>` : ""}</sec
 <h2>Conversation · ${rows.length} message${rows.length === 1 ? "" : "s"}</h2>
 <section>${rows.join("\n") || '<p class="empty">No messages in this ticket.</p>'}</section>
 </main></body></html>`;
+}
+
+// Match the exact public header (no staff badge), one escaped paragraph and optional links.
+const publicArticle = new RegExp([
+  String.raw`^\s*(?:<img class="avatar" [^<>]*>|<div class="avatar" aria-hidden="true">[^<>]*</div>)`,
+  String.raw`\s*<div><header><strong>[^<>]*(?:<small>[^<>]*</small>)?</strong>`,
+  String.raw`<time datetime="[^"<>]+">[^<>]*</time></header>\s*<p>([^<>]*)</p>`,
+  String.raw`(?:<a href="[^"<>]*" rel="noreferrer">[^<>]*</a>|<span>[^<>]*</span>)*</div>\s*</article>\s*$`,
+].join(""));
+
+// Accept only the public renderer's conversation section. Never flatten the entire document.
+export function archivedBodies(html: string, ticketId: number): string[] | null {
+  const sections = html.split("<h2>Conversation · ");
+  if (sections.length !== 2 || !sections[0].includes(`<title>Relay · Ticket #${ticketId}</title>`)) return null;
+  const section = /^(\d+) messages?<\/h2>\s*<section>([\s\S]*)<\/section>\s*<\/main><\/body><\/html>\s*$/.exec(sections[1]);
+  if (!section) return null;
+  if (section[1] === "0" && section[2] === '<p class="empty">No messages in this ticket.</p>') return [];
+  const rows = section[2].split("<article>");
+  if (rows.shift() !== "" || rows.length !== Number(section[1])) return null;
+  const bodies: string[] = [];
+  for (const row of rows) {
+    const match = publicArticle.exec(row);
+    if (!match) return null;
+    bodies.push(match[1].replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"')
+      .replaceAll("&#39;", "'").replaceAll("&amp;", "&"));
+  }
+  return bodies;
 }

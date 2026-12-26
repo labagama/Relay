@@ -226,7 +226,7 @@ body:has(.inbox) .wrap { max-width: 1680px }
 #page:has(.inbox) > h1 { position: absolute; clip-path: inset(50%); width: 1px; height: 1px }
 .inbox {
   display: grid; grid-template-columns: 270px minmax(0,1fr) 280px; grid-template-rows: 1fr;
-  height: calc(100dvh - 148px); min-height: 620px; background: var(--panel);
+  height: calc(100dvh - 192px); min-height: 480px; background: var(--panel);
   border: var(--line); border-radius: 10px; overflow: hidden; position: relative;
 }
 .inbox:not(.active) { grid-template-columns: 270px minmax(0,1fr) }
@@ -237,8 +237,16 @@ body:has(.inbox) .wrap { max-width: 1680px }
 .inbox .row { gap: 8px }
 .ticket-list,.conversation { display: flex; flex-direction: column; min-height: 0 }
 .ticket-list { border-right: var(--line) }
-.ticket-list input { width: auto; margin: 14px 12px 8px; padding: 7px 10px; font-size: 13px }
-.ticket-list > .segments { margin: 0 12px 14px }
+.ticket-list input[type=search] { width: auto; margin: 14px 12px 8px; padding: 7px 10px; font-size: 13px }
+.ticket-nav,.config-nav { border-bottom: var(--line); gap: clamp(12px, 2vw, 26px); font-size: 13px }
+.ticket-nav button,.config-nav button { padding: 10px 0 }
+.queue-filters { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; margin: 0 12px 12px }
+.queue-filters button { justify-content: space-between; background: transparent; padding: 5px 7px; color: var(--secondary) }
+.queue-filters button:hover,.queue-filters button[aria-pressed=true] { background: #222226; color: var(--accent) }
+.queue-filters button:nth-child(2) { grid-row: 2 }
+.queue-filters button:nth-child(3) { grid-row: 3 }
+.queue-filters button:nth-child(n+4) { grid-column: 2 }
+.ticket-row .overdue { color: var(--accent) }
 .segments { display: flex; background: var(--bg); border: var(--line); border-radius: 7px; padding: 3px }
 .segments button { flex: 1; background: transparent; color: var(--secondary); border: 0; padding: 5px; white-space: nowrap }
 .segments button[aria-pressed=true] { color: var(--accent); background: #222226 }
@@ -263,8 +271,8 @@ body:has(.inbox) .wrap { max-width: 1680px }
 .ticket-head { padding: 13px 16px; border-bottom: var(--line); background: var(--panel); flex-wrap: wrap }
 .ticket-title { display: flex; gap: 8px; align-items: center; flex: 1 1 180px }
 .ticket-title h2 { font-size: 16px }
-.ticket-head a { font-size: 12px; color: var(--secondary); margin-right: 4px }
-.ticket-head a:hover,.timeline a,.mention,.staff-label,.inline-editor [role=alert] { color: var(--accent) }
+.ticket-head a.primary { font-size: 12px; padding: 6px 10px; color: var(--bg) }
+.timeline a,.mention,.staff-label,.inline-editor [role=alert] { color: var(--accent) }
 .feed { flex: 1; min-height: 0; position: relative }
 .timeline { position: absolute; inset: 0; padding: 10px 16px 18px }
 .timeline article { position: relative; padding: 8px 10px 6px 48px; border-radius: 7px }
@@ -343,7 +351,7 @@ article:is(:hover,:focus-within) .message-actions { opacity: 1; pointer-events: 
 @media (max-width: 680px) {
   body:has(.inbox) #health,.composer-bottom small + small { display: none }
   #page:has(.inbox) { margin: 6px -10px }
-  .inbox { height: calc(100dvh - 164px) }
+  .inbox { height: calc(100dvh - 204px) }
   .ticket-head { padding: 9px }
   .ticket-head button { padding: 5px 7px }
   .timeline { padding-inline: 5px }
@@ -387,8 +395,52 @@ article:is(:hover,:focus-within) .message-actions { opacity: 1; pointer-events: 
 .role-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px }
 .role-fields input[type=color] { padding: 4px; cursor: pointer; height: 40px }
 .role-options { padding-left: 14px; border-left: var(--line); gap: 10px }
-.role-preview { overflow-wrap: anywhere }
-.role-preview .embed { display: flow-root }
-.role-preview .thumbnail { float: right; width: 72px; height: 72px; object-fit: cover; margin-left: 12px; border-radius: 4px }
-.role-preview .image { clear: both; display: block; max-width: 100%; max-height: 280px; margin-top: 12px; border-radius: 4px }
-.role-preview small { display: block; margin-top: 12px }
+.panel-preview { overflow-wrap: anywhere }
+.panel-preview .embed { display: flow-root }
+.panel-preview .thumbnail { float: right; width: 72px; height: 72px; object-fit: cover; margin-left: 12px; border-radius: 4px }
+.panel-preview .image { clear: both; display: block; max-width: 100%; max-height: 280px; margin-top: 12px; border-radius: 4px }
+.panel-preview small { display: block; margin-top: 12px }
+
+.queue-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; margin: 0 12px 10px }
+.queue-options select,.tag-form input,.composer input { min-width: 0; padding: 6px; font-size: 12px }
+.queue-options button { grid-column: span 2 }
+.queue-options button[aria-pressed=true] { color: var(--accent); background: #222226 }
+.ticket-tags { display: flex; flex-wrap: wrap; gap: 4px }
+.ticket-tags button { max-width: 100%; overflow-wrap: anywhere }
+.tag-form { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 6px; margin: 8px 0 16px }
+.message-body .mention { display: block; overflow-wrap: anywhere; color: var(--accent) }
+
+.archive-filters,.case-list { display: grid; gap: 12px }
+.archive-filters { grid-template-columns: repeat(auto-fit,minmax(min(100%,220px),1fr)); align-items: end; margin: 20px 0 }
+.case-list { grid-template-columns: repeat(auto-fit,minmax(min(100%,380px),1fr)); align-items: start }
+.case-card,.case-results,.case-notes { display: grid; gap: 8px }
+.case-card { background: var(--panel); border: var(--line); border-radius: 8px; padding: 16px }
+.case-snippet { border-left: 2px solid var(--accent); padding-left: 10px; overflow-wrap: anywhere; white-space: pre-wrap }
+.case-card summary,.previous-cases > summary { cursor: pointer; color: var(--accent) }
+.case-entry,.previous-cases { border-top: var(--line); padding-top: 12px; margin-top: 12px }
+.case-entry { white-space: pre-wrap }
+.case-results { margin-top: 10px }
+.case-pages { flex-wrap: wrap }
+.ticket-context .case-card { background: var(--well); padding: 10px }
+.ticket-context .case-pages button { padding: 6px 10px }
+
+.overview-heading { justify-content: space-between; margin: 20px 0 12px }
+.overview-heading select { width: auto }
+.metrics button { display: block; text-align: left; color: var(--accent) }
+.metrics button:hover,.workload button:hover { border-color: var(--accent) }
+.workload { flex-wrap: wrap; margin-bottom: 32px }
+.workload button { overflow-wrap: anywhere; max-width: 100% }
+.workload code { color: var(--accent) }
+.closure-totals { margin-bottom: 16px; line-height: 1.7 }
+.report .metrics strong { margin-bottom: 6px }
+.performance p:last-child { margin-bottom: 0; font-size: 13px }
+
+.queue-entry { display: grid; grid-template-columns: 32px minmax(0, 1fr) }
+.queue-entry > label { display: grid; place-items: center; cursor: pointer; border-top: var(--line) }
+.queue-entry:has(:checked),.bulk-bar { background: #222226 }
+.queue-entry .ticket-row { padding-left: 4px; grid-template-columns: minmax(0, 1fr) }
+.bulk-bar { padding: 8px 12px; display: grid; gap: 6px; overflow-wrap: anywhere }
+.bulk-bar small { color: var(--accent) }
+.bulk-reason { white-space: pre-wrap; overflow-wrap: anywhere }
+.bulk-result { border-bottom: var(--line); padding-bottom: 12px }
+.bulk-summary { display: grid }

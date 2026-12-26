@@ -12,13 +12,27 @@ export function recordTicketMessage(store: TicketStore, message: Pick<Message, "
     new Date(message.createdTimestamp).toISOString());
 }
 
+export type QueueTicket = Pick<Ticket, "status" | "created_at" | "last_opener_message_at" |
+  "last_staff_message_at" | "first_response_at" | "claimed_by">;
+
+export function queueState(ticket: QueueTicket, slaMinutes: number, now: number) {
+  const created = ticket.created_at * 1000;
+  const opener = ticket.last_opener_message_at ? Date.parse(ticket.last_opener_message_at) : created;
+  const staff = ticket.last_staff_message_at ?? ticket.first_response_at;
+  const waiting = !staff || opener > Date.parse(staff);
+  const overdue = ticket.status === "open" && !ticket.first_response_at && !staff
+    && slaMinutes > 0 && now - created >= slaMinutes * 60_000;
+  // A reminder from the opener does not shorten the initial wait.
+  const since = staff ? opener : created;
+  return { waiting, overdue, waiting_ms: waiting ? Math.max(0, now - since) : 0 };
+}
+
 export function dueActions(ticket: Ticket, settings: GuildSettings, now: number) {
   const age = now - ticket.created_at * 1000;
   const idle = ticket.last_opener_message_at ? now - Date.parse(ticket.last_opener_message_at) : age;
   const open = ticket.status === "open";
   return {
-    alert: open && !ticket.first_response_at && !ticket.sla_alerted_at && settings.sla_alert_minutes > 0
-      && age >= settings.sla_alert_minutes * 60_000,
+    alert: !ticket.sla_alerted_at && queueState(ticket, settings.sla_alert_minutes, now).overdue,
     warn: open && !ticket.inactivity_warned_at && settings.inactivity_warn_hours > 0
       && idle >= settings.inactivity_warn_hours * 3_600_000,
     close: open && !!ticket.inactivity_warned_at && settings.inactivity_close_hours > 0
@@ -40,7 +54,7 @@ async function processTicket(client: Client<true>, store: TicketStore, row: Tick
   } catch (error) {
     if ((error as { code?: number })?.code !== RESTJSONErrorCodes.UnknownChannel) throw error;
     await store.run(null, row.channel_id, async () => {
-      if (store.tickets.close(row.channel_id, "Ticket channel deleted in Discord")) {
+      if (store.tickets.close(row.channel_id, "Ticket channel deleted in Discord", client.user.id)) {
         publish(row, { kind: "status", status: "closed", claimed_by: row.claimed_by });
       }
     });

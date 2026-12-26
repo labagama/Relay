@@ -4,6 +4,7 @@ import { commands } from "../src/commands/index.js";
 import { renderMacro } from "../src/commands/macro.js";
 import { openDatabase } from "../src/db/index.js";
 import { createTicketStore } from "../src/interactions/tickets.js";
+import { dashboardAccess } from "../src/web/access.js";
 import { registerApi } from "../src/web/api.js";
 import type { WebEnv } from "../src/web/auth.js";
 
@@ -14,6 +15,7 @@ function setup() {
   app.use("*", async (c, next) => {
     c.set("guild", { id: "1", members: { cache: new Map([["a", { user: { username: "Alex" } }]]) } } as WebEnv["Variables"]["guild"]);
     c.set("session", { user_id: "42" } as WebEnv["Variables"]["session"]);
+    c.set("access", dashboardAccess(db).resolve(c.var.guild, { permissions: { has: () => true } } as never));
     await next();
   });
   registerApi(app, db, store);
@@ -77,8 +79,9 @@ it("persists timer settings and rejects negative or fractional durations", async
 it("counts the full backlog, windows closures and alerts, and excludes missing response times", async () => {
   const { db, request } = ctx;
   const stats = async () => (await request("analytics?days=30")).json();
-  expect(await stats()).toEqual({ openCount: 0, closedInWindow: 0, slaBreachCount: 0,
-    avgFirstResponseSeconds: null, staffLeaderboard: [] });
+  expect(await stats()).toMatchObject({ openCount: 0, closedInWindow: 0, slaBreachCount: 0,
+    avgFirstResponseSeconds: null, avgResolutionSeconds: null, openedInWindow: 0,
+    responseSamples: 0, resolutionSamples: 0, longestWaitMs: null, staffLeaderboard: [] });
   const now = Math.floor(Date.now() / 1000);
   const insert = db.prepare(`INSERT INTO tickets
     (guild_id,channel_id,opener_id,status,created_at,claimed_by,closed_by,closed_at,first_response_at,sla_alerted_at)
@@ -89,10 +92,10 @@ it("counts the full backlog, windows closures and alerts, and excludes missing r
   insert.run("1","13","open",now-4000000,null,null,null,null,null);
   insert.run("1","14","closed",now-4000000,"x","x",now-3000000,now-3000000,now-3000000);
   insert.run("2","15","open",now,"x",null,null,null,null);
-  expect(await stats()).toEqual({ openCount: 2, closedInWindow: 2, slaBreachCount: 1,
-    avgFirstResponseSeconds: 30, staffLeaderboard: [
+  expect(await stats()).toMatchObject({ openCount: 2, closedInWindow: 2, slaBreachCount: 1,
+    avgFirstResponseSeconds: 30, unknownResponders: 2, unknownTargets: 3, staffLeaderboard: [
       { userId: "b", username: "b", claimedCount: 0, closedCount: 2, avgResponseSeconds: null },
-      { userId: "a", username: "Alex", claimedCount: 3, closedCount: 0, avgResponseSeconds: 30 },
+      { userId: "a", username: "Alex", claimedCount: 1, closedCount: 0, avgResponseSeconds: null },
     ] });
 });
 
@@ -117,5 +120,5 @@ it("sends a staff reply without enabling pings and records the first response", 
   await commands.get("r")!.execute(i as never, store);
   expect(i.deferReply).toHaveBeenCalledBefore(send);
   expect(send).toHaveBeenCalledWith({ content: "**@Alex** (Staff)\nHi <@77> @everyone", allowedMentions: { parse: [] } });
-  expect(store.tickets.get("10")?.first_response_at).toBe(new Date(now).toISOString());
+  expect(store.tickets.get("10")).toMatchObject({ first_response_at: new Date(now).toISOString(), first_responder_id: "42" });
 });

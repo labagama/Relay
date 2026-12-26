@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openDatabase } from "../src/db/index.js";
 import { createTicketStore, handleTicket, type TicketStore } from "../src/interactions/tickets.js";
 import { inboxBus } from "../src/services/inboxBus.js";
-import { dueActions, recordTicketMessage, runTicketSla, startTicketSla } from "../src/services/ticketSla.js";
+import { queueState, dueActions, recordTicketMessage, runTicketSla, startTicketSla } from "../src/services/ticketSla.js";
 
 const hour = 3_600_000;
 const settings = { guild_id: "g", staff_role_id: "staff", ticket_category_id: null, ticket_log_channel_id: "log",
@@ -54,7 +54,7 @@ it("finishes an active SLA action on shutdown without starting another ticket", 
   const second = { ...channel, id: "second" };
   const channels = new Map([["c", channel], ["second", second]]);
   const server = { ...guild, channels: { cache: channels, fetch: async (id: string) => channels.get(id) } };
-  const discord = { guilds: { cache: new Map([["g", server]]) } } as never;
+  const discord = { user: { id: "bot" }, guilds: { cache: new Map([["g", server]]) } } as never;
   vi.advanceTimersByTime(10 * 60_000);
   const stop = startTicketSla(discord, store);
   let stopping: Promise<void> | undefined;
@@ -70,7 +70,7 @@ it("clears a ticket missing from Discord even with timers off, only after confir
   store.settings.upsert({ ...settings, sla_alert_minutes: 0, inactivity_warn_hours: 0, inactivity_close_hours: 0 });
   const fetch = vi.fn().mockRejectedValueOnce({ code: 50001 }).mockRejectedValueOnce({ code: 10003 });
   const server = { id: "g", available: true, channels: { cache: new Map(), fetch } };
-  const discord = { guilds: { cache: new Map([["g", server]]) } } as never;
+  const discord = { user: { id: "bot" }, guilds: { cache: new Map([["g", server]]) } } as never;
   const status = vi.fn();
   inboxBus.on("g:1", status);
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -81,7 +81,7 @@ it("clears a ticket missing from Discord even with timers off, only after confir
     await runTicketSla(discord, store);
     await runTicketSla(discord, store);
     expect(ticket()).toMatchObject({ status: "closed", closed_at: expect.any(Number), transcript_token: null,
-      close_reason: "Ticket channel deleted in Discord" });
+      closed_by: "bot", close_reason: "Ticket channel deleted in Discord" });
     expect(status).toHaveBeenCalledExactlyOnceWith({ kind: "status", status: "closed", claimed_by: null });
     expect(fetch).toHaveBeenCalledTimes(2);
   } finally {
@@ -98,7 +98,7 @@ it("ignores bots and closed tickets, preserves first response and resets warning
   store.tickets.markWarning(ticket(), first);
   vi.advanceTimersByTime(hour);
   message("admin");
-  expect(ticket()).toMatchObject({ first_response_at: first, last_staff_message_at: new Date().toISOString(),
+  expect(ticket()).toMatchObject({ first_response_at: first, first_responder_id: "staff", last_staff_message_at: new Date().toISOString(),
     inactivity_warned_at: first });
   expect(dueActions(ticket(), settings, Date.now()).alert).toBe(false);
   message("user");
@@ -208,4 +208,18 @@ it("withdraws a pending alert when the SLA deadline is extended during delivery"
   vi.advanceTimersByTime(10 * 60_000);
   await runTicketSla(client, store);
   expect(ticket().sla_alerted_at).toBe(new Date().toISOString());
+});
+
+it("keeps the first deadline through reminders and never restarts it on a follow-up", () => {
+  vi.advanceTimersByTime(600_000);
+  message("user");
+  expect(queueState(ticket(), 10, Date.now())).toEqual({ waiting: true, overdue: true, waiting_ms: 600_000 });
+  expect(queueState(ticket(), 0, Date.now()).overdue).toBe(false);
+  message("staff");
+  expect(queueState(ticket(), 10, Date.now()).waiting).toBe(false);
+  vi.advanceTimersByTime(hour);
+  message("user");
+  vi.advanceTimersByTime(hour);
+  expect(queueState(ticket(), 10, Date.now())).toEqual({ waiting: true, overdue: false, waiting_ms: hour });
+  expect(dueActions(ticket(), settings, Date.now()).alert).toBe(false);
 });

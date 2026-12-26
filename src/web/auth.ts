@@ -1,10 +1,11 @@
 import { randomBytes } from "node:crypto";
-import { PermissionFlagsBits, type Client, type Guild, type GuildMember } from "discord.js";
+import { type Access, type dashboardAccess, permitted } from "./access.js";
+import { type Client, type Guild, type GuildMember } from "discord.js";
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, getSignedCookie, setCookie, setSignedCookie } from "hono/cookie";
 import type { WebSession, sessionRepository } from "../db/sessions.js";
 
-export type WebEnv = { Variables: { session: WebSession; guild: Guild; member: GuildMember } };
+export type WebEnv = { Variables: { session: WebSession; guild: Guild; member: GuildMember; access: Access } };
 export interface WebConfig {
   dataDir: string;
   clientId: string;
@@ -31,7 +32,7 @@ async function discordJson<T>(path: string, options: RequestInit): Promise<T> {
 // A page load issues several requests at once. Share only a lookup in progress,
 // never a permission decision from an earlier request or the seven-day session.
 const memberLookups = new WeakMap<Guild, Map<string, Promise<GuildMember>>>();
-export async function currentAdmin(guild: Guild, session: WebSession) {
+export async function currentMember(guild: Guild, session: WebSession) {
   if (guild.available === false) return;
   const pending = memberLookups.get(guild) ?? new Map<string, Promise<GuildMember>>();
   memberLookups.set(guild, pending);
@@ -41,20 +42,24 @@ export async function currentAdmin(guild: Guild, session: WebSession) {
     lookup = guild.members.fetch({ user, force: true }).finally(() => pending.delete(user));
     pending.set(user, lookup);
   }
-  const member = await lookup.catch(() => null);
-  // discord.js includes Administrator when checking ManageGuild.
-  if (member?.permissions.has(PermissionFlagsBits.ManageGuild)) return member;
+  return lookup.catch(() => null);
 }
 
-export function requireGuildAdmin(client: Client, sessions: ReturnType<typeof sessionRepository>): MiddlewareHandler<WebEnv> {
+function requireGuildAccess(client: Client, sessions: ReturnType<typeof sessionRepository>,
+  policy: ReturnType<typeof dashboardAccess>): MiddlewareHandler<WebEnv> {
   return async (c, next) => {
     const id = c.req.param("guildId");
     const guild = id && client.guilds.cache.get(id);
-    const member = guild && await currentAdmin(guild, c.var.session);
+    const member = guild && await currentMember(guild, c.var.session);
     if (!sessions.isActive(c.var.session.token)) return c.json({ error: "Login required" }, 401);
     if (!guild || !member || client.guilds.cache.get(guild.id) !== guild) {
       return c.json({ error: "Guild access denied" }, 403);
     }
+    const access = policy.resolve(guild, member);
+    const prefix = `/api/guilds/${guild.id}/`;
+    if (!c.req.path.startsWith(prefix) || !permitted(access, c.req.method, c.req.path.slice(prefix.length)))
+      return c.json({ error: "Guild access denied" }, 403);
+    c.set("access", access);
     c.set("guild", guild);
     c.set("member", member);
     await next();
@@ -67,7 +72,7 @@ export async function readSession(c: Context<WebEnv>, sessions: ReturnType<typeo
 }
 
 export function registerAuth(app: Hono<WebEnv>, client: Client, sessions: ReturnType<typeof sessionRepository>,
-  { publicUrl, clientId, clientSecret, sessionSecret }: WebConfig) {
+  { publicUrl, clientId, clientSecret, sessionSecret }: WebConfig, policy: ReturnType<typeof dashboardAccess>) {
   const cookie = { path: "/", httpOnly: true, sameSite: "Lax", secure: !!publicUrl?.startsWith("https://") } as const;
   const redirect_uri = publicUrl + "/auth/callback";
   const authorize = "https://discord.com/oauth2/authorize?";
@@ -140,15 +145,17 @@ export function registerAuth(app: Hono<WebEnv>, client: Client, sessions: Return
     // Bound concurrent Discord lookups even on larger installations.
     const snapshot = new Map(client.guilds.cache);
     const candidates = [...snapshot.values()];
-    const guilds: AdminGuild[] = [];
+    const guilds: (AdminGuild & { capabilities: Access["capabilities"] })[] = [];
     for (let i = 0; i < candidates.length; i += 5) {
       const batch = candidates.slice(i, i + 5);
-      const members = await Promise.all(batch.map(guild => currentAdmin(guild, session)));
+      const members = await Promise.all(batch.map(guild => currentMember(guild, session)));
       if (!sessions.isActive(session.token)) return c.json({ error: "Login required" }, 401);
       batch.forEach((guild, index) => {
         const member = members[index];
         if (member) {
-          guilds.push({ id: guild.id, name: guild.name, icon: guild.icon, permissions: member.permissions.bitfield.toString() });
+          const { capabilities } = policy.resolve(guild, member);
+          if (!Object.values(capabilities).some(Boolean)) return;
+          guilds.push({ capabilities, id: guild.id, name: guild.name, icon: guild.icon, permissions: member.permissions.bitfield.toString() });
         }
       });
     }
@@ -157,5 +164,5 @@ export function registerAuth(app: Hono<WebEnv>, client: Client, sessions: Return
       guilds: guilds.filter(g => client.guilds.cache.get(g.id) === snapshot.get(g.id)),
     });
   });
-  app.use("/api/guilds/:guildId/*", requireGuildAdmin(client, sessions));
+  app.use("/api/guilds/:guildId/*", requireGuildAccess(client, sessions, policy));
 }

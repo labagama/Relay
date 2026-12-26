@@ -8,8 +8,16 @@ export function takeDashboard(user, guilds) {
     // Only the marker lives in history. Draft contents stay in sessionStorage.
     const sameEntry = history.state?.relayDashboard === true;
     if (!sameEntry) history.replaceState({ ...history.state, relayDashboard: true }, '');
+    const guild = guilds.find(g => g.id === saved?.guild);
     if ((sameEntry || performance.getEntriesByType('navigation')[0]?.type === 'reload') &&
-        saved?.user === user && guilds.some(g => g.id === saved.guild)) return saved;
+        saved?.user === user && guild) {
+      const access = guild.capabilities;
+      if (access && !access.configure) {
+        const key = { Inbox: 'work', Archive: 'archive', Overview: 'reporting' }[saved.view];
+        if (!key || !access[key]) return { user, guild: guild.id };
+      }
+      return saved;
+    }
   } catch { /* Storage may be disabled. */ }
 }
 

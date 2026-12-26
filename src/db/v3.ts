@@ -9,6 +9,7 @@ export interface TicketNote {
   content: string;
   created_at: string;
   updated_at: string | null;
+  dashboard_only: number;
 }
 
 export interface TicketMacro {
@@ -70,10 +71,17 @@ export function v3Repositories(db: Database.Database) {
     };
   }
   const note = db.prepare<Omit<TicketNote, "id" | "created_at" | "updated_at">, TicketNote>(`
-    INSERT INTO ticket_notes (guild_id,ticket_id,author_id,author_name,content,created_at)
-    SELECT guild_id,id,@author_id,@author_name,@content,strftime('%Y-%m-%d %H:%M:%f','now') FROM tickets
+    INSERT INTO ticket_notes (guild_id,ticket_id,author_id,author_name,content,dashboard_only,created_at)
+    SELECT guild_id,id,@author_id,@author_name,@content,@dashboard_only,strftime('%Y-%m-%d %H:%M:%f','now') FROM tickets
     WHERE guild_id=@guild_id AND id=@ticket_id RETURNING *
   `);
+  const mention = db.prepare("INSERT INTO ticket_mentions(guild_id,ticket_id,note_id,user_id) VALUES (?,?,?,?)");
+  const addNote = db.transaction((data: Omit<Parameters<typeof note.get>[0], "dashboard_only">,
+    mentions: string[] = [], handover = false) => {
+    const row = note.get({ ...data, dashboard_only: Number(handover || mentions.length > 0) });
+    if (row) for (const user of mentions) mention.run(row.guild_id, row.ticket_id, row.id, user);
+    return row;
+  });
   const updateNote = db.prepare<[string, number, string, number], TicketNote>(`
     UPDATE ticket_notes SET content=?, updated_at=CURRENT_TIMESTAMP
     WHERE id=? AND guild_id=? AND ticket_id=? RETURNING *
@@ -132,7 +140,7 @@ export function v3Repositories(db: Database.Database) {
   const checks = db.prepare<[number], MonitorCheck>("SELECT * FROM monitor_checks WHERE monitor_id=? ORDER BY id");
   return {
     ticketNotes: {
-      add: note.get.bind(note),
+      add: addNote,
       updateTicketNote: (noteId: number, guildId: string, ticketId: number, content: string) =>
         updateNote.get(content, noteId, guildId, ticketId),
       list: (guild: string, ticket: number) => notes.all(guild, ticket),

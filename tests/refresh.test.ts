@@ -44,3 +44,13 @@ it("keeps edits across reordered choices and repeated inputs without overwriting
   trackForm({ elements }, draft());
   expect(elements).toMatchObject([{ value: "fresh" }, { value: "" }, { checked: false }, { checked: true }, { value: "1" }]);
 });
+
+it("drops configuration and ticket drafts after losing the corresponding capability", () => {
+  vi.stubGlobal("history", { state: { relayDashboard: true } });
+  const guilds = [{ id: "1", capabilities: { configure: false, work: false, archive: true, reporting: false } }];
+  for (const view of ["Routing & Defaults", "Inbox", "Overview", "Archive"]) {
+    const saved = { user: "42", guild: "1", view, forms: { private: "draft" } };
+    vi.stubGlobal("sessionStorage", { getItem: () => JSON.stringify(saved), removeItem: vi.fn() });
+    expect(takeDashboard("42", guilds)).toEqual(view === "Archive" ? saved : { user: "42", guild: "1" });
+  }
+});

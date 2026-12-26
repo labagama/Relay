@@ -54,8 +54,8 @@ export const macro: Command = {
     const channel = i.channel;
     await store.run(i, ticket.channel_id, async () => {
       const sent = await channel.send({ content: `**@${i.user.tag}** (Staff)\n${content}`, allowedMentions: { parse: [] } });
-      store.tickets.recordMessage(ticket.guild_id, ticket.channel_id, "staff:" + i.user.id,
-        new Date(sent.createdTimestamp).toISOString());
+      store.tickets.recordMessage(ticket.guild_id, ticket.channel_id, i.user.id,
+        new Date(sent.createdTimestamp).toISOString(), true);
       await i.editReply("Reply sent.");
     });
   },

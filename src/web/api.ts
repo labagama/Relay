@@ -1,21 +1,30 @@
+import { ticketAnalytics } from "../db/analytics.js";
+import { escapeHtml } from "../services/transcript.js";
+import { indexTranscript, searchCoverage } from "../services/transcriptSearch.js";
+import { lstat } from "node:fs/promises";
+import { join } from "node:path";
+import { closedCases } from "../db/archive.js";
+import { coordination, type MetadataChange } from "../db/coordination.js";
+import { queueState, type QueueTicket } from "../services/ticketSla.js";
 import { panelEmoji, resolveTicketEmoji, ticketShortcodes } from "../services/ticketEmoji.js";
 import { renderMacro } from "../commands/macro.js";
 import { normalizeEmoji, type Resolution } from "../services/forumAutomation.js";
 import type { ForumRule, TicketMacro } from "../db/v3.js";
 import type Database from "better-sqlite3";
 import {
-  ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, EmbedBuilder, PermissionFlagsBits, type Guild,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, PermissionFlagsBits, type Guild,
 } from "discord.js";
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { Ticket } from "../db/repositories.js";
-import { closeTicket, isPrivateTicketLog, showClaim, type TicketStore } from "../interactions/tickets.js";
+import { closeTicket, TicketCloseError, isPrivateTicketLog, updateOwnership, type TicketStore } from "../interactions/tickets.js";
 import { activeStreams, inboxBus, messageItem, noteItem, publish, staffHeader, type InboxEvent } from "../services/inboxBus.js";
 import type { FormQuestion, TicketType } from "../db/ticketTypes.js";
 import { canAssign } from "../interactions/roles.js";
-import { publishPanel } from "../services/panels.js";
+import { panelEmbed, publishPanel } from "../services/panels.js";
 import { InvalidTarget, publishMonitor } from "../services/monitorPoller.js";
-import { currentAdmin, type WebEnv } from "./auth.js";
+import { dashboardAccess } from "./access.js";
+import { currentMember, type WebEnv } from "./auth.js";
 
 function invalid(message: string): never {
   throw new HTTPException(400, { res: Response.json({ error: message }, { status: 400 }) });
@@ -38,6 +47,15 @@ function required(value: unknown, limit: number) {
 
 function optional(value: unknown, limit: number) {
   return value == null || value === "" ? null : required(value, limit);
+}
+
+function panelAppearance(data: Record<string, unknown>, defaultColor: string) {
+  return {
+    color: data.color === undefined ? defaultColor : required(data.color, 7),
+    footer: optional(data.footer, 2048) ?? undefined,
+    thumbnail: optional(data.thumbnail, 2048) ?? undefined,
+    image: optional(data.image, 2048) ?? undefined,
+  };
 }
 
 function flag(value: unknown): 0 | 1 {
@@ -161,18 +179,98 @@ function forumView({ auto_reactions_json, resolution_buttons_json, ...rule }: Fo
   return { ...rule, auto_reactions: JSON.parse(auto_reactions_json), resolution_buttons: JSON.parse(resolution_buttons_json) };
 }
 
-export function registerApi(app: Hono<WebEnv>, db: Database.Database, store: TicketStore, shutdown?: AbortSignal) {
+export function registerApi(app: Hono<WebEnv>, db: Database.Database, store: TicketStore, policy = dashboardAccess(db), shutdown?: AbortSignal) {
   const api = app.basePath("/api/guilds/:guildId");
-  const open = db.prepare<[string], Ticket & { type_name: string }>(`
-    SELECT t.*, COALESCE(tt.name, 'General Support') AS type_name
+  const metadata = coordination(db);
+  api.get("/access", c => c.json(policy.list.all(c.var.guild.id)));
+  api.put("/access/:role", async c => {
+    const guild = c.var.guild;
+    const role = c.req.param("role");
+    const data = await body(c);
+    if (role === guild.id || !guild.roles.cache.has(role)) invalid("Select a server role other than @everyone.");
+    const { work, archive, reporting, deleted } = data;
+    if (![work, archive, reporting, deleted].every(value => typeof value === "boolean") ||
+        !(work || archive || reporting) || (deleted && !(archive || reporting))) invalid("Choose valid dashboard permissions.");
+    policy.save.run(guild.id, role, Number(work), Number(archive), Number(reporting), Number(deleted));
+    return c.json({ ok: true });
+  });
+  api.delete("/access/:role", c => {
+    policy.remove.run(c.var.guild.id, c.req.param("role"));
+    return c.json({ ok: true });
+  });
+
+  async function stillAllowed(guild: Guild, session: WebEnv["Variables"]["session"], id: number) {
+    const member = await currentMember(guild, session);
+    const access = member && policy.resolve(guild, member);
+    return access && access.capabilities.work && access.allows(id, "work");
+  }
+
+  api.get("/tickets/closed", async c => {
+    const guild = c.var.guild.id;
+    const q = c.req.query();
+    function date(value?: string) {
+      if (!value) return;
+      const ms = Date.parse(value + "T00:00:00Z");
+      if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 10) !== value) invalid("Invalid date");
+      return ms / 1000;
+    }
+    const from = date(q.from), to = date(q.to);
+    if (from !== undefined && to !== undefined && from > to) invalid("Invalid date range");
+    const page = Number(q.page ?? 1);
+    if (!Number.isSafeInteger(page) || page < 1 || page > Number.MAX_SAFE_INTEGER / 20) invalid("Invalid page");
+    const search = q.search?.trim().replace(/^#/, "");
+    for (const id of [search, q.owner, q.closer, q.opener, q.type === "missing" ? "" : q.type]) {
+      if (id && !/^\d{1,20}$/.test(id)) invalid("Enter a numeric ID");
+    }
+    const phrase = q.phrase?.trim();
+    if (phrase && (phrase.length > 200 || phrase.includes("\0") || !/[\p{L}\p{N}]/u.test(phrase)))
+      invalid("Enter a phrase with letters or numbers, up to 200 characters");
+    const result = closedCases(db, guild, { scope: c.var.access.scope("archive"), page, search, phrase, from, until: to === undefined ? undefined : to + 86400,
+      opener: q.opener, owner: q.owner, closer: q.closer, type: q.type, tag: q.tag?.normalize("NFKC").trim().replace(/\s+/gu, " ") });
+    const tickets = await Promise.all(result.tickets.map(async ({ transcript_token: token, snippet, ...ticket }) => {
+      if (!token) return { ...ticket, unavailable: "No transcript recorded" };
+      if (!/^[a-f0-9]{32}$/.test(token)) return { ...ticket, unavailable: "Invalid transcript reference" };
+      const file = await lstat(join(store.dataDir, "transcripts", token + ".html")).catch(() => null);
+      if (!file?.isFile()) {
+        if (phrase) {
+          indexTranscript(db, ticket.id, token, null);
+          return null;
+        }
+        return { ...ticket, unavailable: "Transcript file unavailable" };
+      }
+      return { ...ticket, url: "/t/" + token, snippet: snippet && escapeHtml(snippet) };
+    }));
+    return c.json({ tickets: tickets.filter(Boolean), hasNext: result.hasNext,
+      coverage: q.opener || !c.var.access.capabilities.configure ? undefined : searchCoverage(db, guild) });
+  });
+
+  const archived = db.prepare("SELECT 1 FROM tickets WHERE guild_id=? AND id=? AND status='closed'");
+  api.get("/tickets/closed/:ticketId/history", c => {
+    const guild = c.var.guild.id;
+    const ticket = Number(c.req.param("ticketId"));
+    if (!Number.isSafeInteger(ticket) || !archived.get(guild, ticket) || !c.var.access.allows(ticket, "archive")) return c.notFound();
+    const notes = store.ticketNotes.list(guild, ticket).map(n => ({
+      author: n.author_name, content: n.content, created_at: n.created_at,
+    }));
+    const transfers = metadata.history.all({ guild, ticket }).filter(e => e.id.startsWith("owner-"))
+      .map(e => ({ author: e.actor_id, content: e.content, created_at: e.created_at }));
+    return c.json([...notes, ...transfers].sort((a, b) => a.created_at.localeCompare(b.created_at)));
+  });
+
+  const open = db.prepare<[string, string, string | null, string | null], Ticket & { type_name: string; tags: string; unread: string }>(`
+    SELECT t.*, COALESCE(tt.name, 'General Support') AS type_name,
+      (SELECT json_group_array(name) FROM ticket_tag_links l JOIN ticket_tags USING(guild_id,key)
+        WHERE l.guild_id=t.guild_id AND l.ticket_id=t.id) AS tags,
+      (SELECT json_group_array(note_id) FROM ticket_mentions m WHERE m.guild_id=t.guild_id
+        AND m.ticket_id=t.id AND user_id=? AND read_at IS NULL) AS unread
     FROM tickets t LEFT JOIN ticket_types tt ON tt.id=t.ticket_type_id AND tt.guild_id=t.guild_id
-    WHERE t.guild_id=? AND t.status='open' ORDER BY t.id`);
+    WHERE t.guild_id=? AND t.status='open' AND (? IS NULL OR t.id IN (SELECT value FROM json_each(?))) ORDER BY t.id`);
   const lookup = db.prepare<[string, number], Ticket>(
     "SELECT * FROM tickets WHERE guild_id=? AND id=? AND status='open'");
   function ticketFor(c: Context<WebEnv>) {
     const id = c.req.param("ticketId");
     const ticket = id && /^\d+$/.test(id) && lookup.get(c.var.guild.id, Number(id));
-    if (!ticket) throw new HTTPException(404);
+    if (!ticket || !c.var.access.allows(ticket.id, "work")) throw new HTTPException(404);
     return ticket;
   }
   async function identity(guild: Guild, id: string) {
@@ -182,41 +280,80 @@ export function registerApi(app: Hono<WebEnv>, db: Database.Database, store: Tic
     return { name: user?.username ?? "Unknown user", avatar: user?.displayAvatarURL?.() ?? null };
   }
 
+  const backlog = db.prepare<[string, string | null, string | null], QueueTicket>(`
+    SELECT status,created_at,last_opener_message_at,last_staff_message_at,first_response_at,claimed_by
+    FROM tickets WHERE guild_id=? AND status='open' AND (? IS NULL OR id IN (SELECT value FROM json_each(?)))`);
+  function queue<T extends QueueTicket>(tickets: T[], guild: string, user: string, now: number) {
+    const sla = store.settings.get(guild)?.sla_alert_minutes ?? 0;
+    const rows = tickets.map(ticket => ({ ticket, state: queueState(ticket, sla, now) }));
+    const counts = { all: rows.length, staff: 0, customer: 0, overdue: 0, unassigned: 0, mine: 0 };
+    const owners = new Map<string, number>();
+    let longestWaitMs: number | null = null;
+    for (const { ticket, state } of rows) {
+      counts[state.waiting ? "staff" : "customer"]++;
+      if (state.waiting) longestWaitMs = Math.max(longestWaitMs ?? 0, state.waiting_ms);
+      if (state.overdue) counts.overdue++;
+      if (!ticket.claimed_by) counts.unassigned++;
+      else owners.set(ticket.claimed_by, (owners.get(ticket.claimed_by) ?? 0) + 1);
+      if (ticket.claimed_by === user) counts.mine++;
+    }
+    return { rows, counts, owners, longestWaitMs };
+  }
+
   api.get("/tickets/open", async c => {
-    const { guild } = c.var;
-    const sla = store.settings.get(guild.id)?.sla_alert_minutes ?? 0;
-    const now = Date.now();
-    return c.json(await Promise.all(open.all(guild.id).map(async t => {
+    const { guild, session } = c.var;
+    const scope = c.var.access.scope("work");
+    const mode = c.req.query("counts");
+    if (mode === "only") return c.json({ counts: queue(backlog.all(guild.id, scope, scope), guild.id, session.user_id, Date.now()).counts });
+    const { rows, counts } = queue(open.all(session.user_id, guild.id, scope, scope), guild.id, session.user_id, Date.now());
+    rows.sort((a, b) => Number(b.state.overdue) - Number(a.state.overdue)
+      || b.state.waiting_ms - a.state.waiting_ms || Number(b.state.waiting) - Number(a.state.waiting));
+    const tickets = await Promise.all(rows.map(async ({ ticket: t, state }) => {
       const channel = guild.channels.cache.get(t.channel_id);
-      const latest = channel?.type === ChannelType.GuildText
-        ? channel.lastMessage ?? (await channel.messages.fetch({ limit: 1 }).catch(() => null))?.first()
-        : null;
       const [opener, claimant] = await Promise.all([identity(guild, t.opener_id),
         t.claimed_by ? identity(guild, t.claimed_by) : null]);
-      const since = t.last_opener_message_at ? Date.parse(t.last_opener_message_at) : t.created_at * 1000;
-      const waiting = !t.last_staff_message_at || since > Date.parse(t.last_staff_message_at);
-      const slaBreached = !t.first_response_at && sla > 0 && now - t.created_at * 1000 >= sla * 60000;
       const answers: unknown = JSON.parse(t.form_answers_json);
-      const last = latest && !latest.partial ? messageItem(latest, t.opener_id, undefined, guild) : null;
+      let last;
+      try {
+        const latest = channel?.type === ChannelType.GuildText ? channel.lastMessage : null;
+        if (latest && !latest.partial) last = messageItem(latest, t.opener_id, undefined, guild);
+      } catch {
+        // An incomplete cached preview must not remove a ticket from the queue.
+      }
       return {
-        id: t.id, type_name: t.type_name, claimed_by: t.claimed_by,
+        id: t.id, openerId: t.opener_id, priority: t.priority, tags: JSON.parse(t.tags) as string[],
+        unreadMentions: JSON.parse(t.unread) as number[], typeId: t.ticket_type_id, type_name: t.type_name, claimed_by: t.claimed_by,
+        ownerVersion: t.owner_version, ownerSyncPending: !!t.owner_sync_pending,
         channel_name: channel?.name ?? "Unknown channel", channelId: t.channel_id,
         opener_name: opener.name, opener_avatar: opener.avatar,
         openerUsername: opener.name, openerAvatar: opener.avatar,
         claimedByUsername: claimant?.name ?? null, claimedByAvatar: claimant?.avatar ?? null,
         createdAt: new Date(t.created_at * 1000).toISOString(), firstResponseAt: t.first_response_at,
-        lastMessagePreview: last?.content.slice(0, 80) ?? "", lastMessageAt: last?.createdAt ?? null,
-        formAnswers: Array.isArray(answers) ? answers : [], ticketTypeName: t.type_name, slaBreached,
-        waiting, waiting_ms: waiting ? Math.max(0, now - since) : 0, overdue: slaBreached,
+        lastMessagePreview: last?.content.slice(0, 80) ?? "", lastMessageAt: last?.createdAt ?? t.last_message_at,
+        formAnswers: Array.isArray(answers) ? answers : [], ticketTypeName: t.type_name,
+        ...state, slaBreached: state.overdue,
       };
-    })));
+    }));
+    return c.json(mode === "include" ? { counts, tickets, tags: scope === null ? metadata.tags.all(guild.id) : [...new Set(tickets.flatMap(t => t.tags))].sort() } : tickets);
   });
 
   api.get("/tickets/:ticketId/messages", async c => {
     const ticket = ticketFor(c);
     const messages = await textChannel(c.var.guild, ticket.channel_id).messages.fetch({ limit: 100 });
     const notes = store.ticketNotes.list(ticket.guild_id, ticket.id);
-    return c.json([...messages.map(m => messageItem(m, ticket.opener_id, messages, c.var.guild)), ...notes.map(noteItem)]
+    const recipients = new Map<number, string[]>();
+    for (const { note_id, user_id } of metadata.recipients.all(ticket.guild_id, ticket.id)) {
+      const ids = recipients.get(note_id) ?? [];
+      ids.push(user_id);
+      recipients.set(note_id, ids);
+    }
+    const events = metadata.history.all({ guild: ticket.guild_id, ticket: ticket.id }).map(row => {
+      const timestamp = Date.parse(row.created_at.replace(" ", "T") + "Z");
+      return { kind: "event", id: row.id, authorName: row.actor_id, content: row.content,
+        timestamp, createdAt: new Date(timestamp).toISOString() };
+    });
+    return c.json([...events, ...messages.map(m => messageItem(m, ticket.opener_id, messages, c.var.guild)), ...notes.map(n =>
+      noteItem(n, recipients.get(n.id)))]
       .sort((a, b) => a.timestamp - b.timestamp));
   });
 
@@ -246,7 +383,7 @@ export function registerApi(app: Hono<WebEnv>, db: Database.Database, store: Tic
           if (checking || closed) return;
           checking = true;
           try {
-            if (!connected() || !await currentAdmin(guild, session) || closed || !connected()) return finish();
+            if (!connected() || !await stillAllowed(guild, session, ticket.id) || closed || !connected()) return finish();
             if (!pending.length) write(": ping\n\n");
             for (const event of pending) {
               write(`event: ${event.kind}\ndata: ${JSON.stringify(event)}\n\n`);
@@ -299,7 +436,8 @@ export function registerApi(app: Hono<WebEnv>, db: Database.Database, store: Tic
     ticketFor(c);
     const note = store.ticketNotes.updateTicketNote(Number(id), ticket.guild_id, ticket.id, content);
     if (!note) return c.notFound();
-    const item = noteItem(note);
+    const item = noteItem(note, metadata.recipients.all(ticket.guild_id, ticket.id)
+      .filter(r => r.note_id === note.id).map(r => r.user_id));
     publish(ticket, { ...item, kind: "note_update" });
     return c.json(item);
   });
@@ -326,21 +464,158 @@ export function registerApi(app: Hono<WebEnv>, db: Database.Database, store: Tic
     return response ?? c.json({ error: "Ticket action already in progress" }, 409);
   });
 
-  const assign = db.prepare("UPDATE tickets SET claimed_by=? WHERE guild_id=? AND id=? AND status='open'");
+  function metadataInput(data: Record<string, unknown>): MetadataChange {
+    if ("priority" in data) {
+      const value = data.priority;
+      if (value !== "Low" && value !== "Normal" && value !== "High" && value !== "Urgent") invalid("Invalid priority");
+      return { priority: value };
+    }
+    const tag = required(data.tag, 128).normalize("NFKC").trim().replace(/\s+/gu, " ");
+    if (!tag || tag.length > 32 || /\p{Cc}/u.test(tag)) invalid("Use a tag of 1–32 characters.");
+    return { tag, remove: data.remove === true };
+  }
+
+  async function closeFromInbox(guild: Guild, user: { id: string; tag: string }, current: Ticket,
+    reason: string, stillDue?: () => boolean) {
+    const settings = store.settings.get(guild.id);
+    if (!settings?.ticket_log_channel_id) throw new TicketCloseError("Configure a private ticket log before closing.");
+    const type = current.ticket_type_id && store.ticketTypes.get(guild.id, current.ticket_type_id);
+    await closeTicket({ guild, client: guild.client, user }, store, current, textChannel(guild, current.channel_id),
+      settings.ticket_log_channel_id, type ? type.name : "General Support",
+      reason, !!settings.dm_transcript_to_opener, stillDue);
+  }
+
+  api.post("/tickets/bulk", async c => {
+    const { guild, session } = c.var;
+    const user = { id: session.user_id, tag: session.username };
+    const data = await body(c);
+    if (!Array.isArray(data.items) || !data.items.length || data.items.length > 10) invalid("Select 1–10 tickets.");
+    const ids = new Set<number>();
+    const items = data.items.map(item => {
+      if (!object(item) || typeof item.id !== "number" || !Number.isSafeInteger(item.id) || item.id < 1 ||
+          ids.has(item.id) || typeof item.ownerVersion !== "number" || !Number.isSafeInteger(item.ownerVersion) ||
+          item.ownerVersion < 0) invalid("Select distinct tickets with ownership versions.");
+      ids.add(item.id);
+      return { id: item.id, ownerVersion: item.ownerVersion };
+    });
+    function operation() {
+      switch (data.action) {
+        case "close":
+          if (data.confirmed !== true) invalid("Confirm closure after reviewing the selected tickets.");
+          return { action: "close", reason: required(data.reason, 1024) } as const;
+        case "assign": {
+          const owner = required(data.ownerId, 20);
+          if (!/^\d{17,20}$/.test(owner)) invalid("Enter a staff Discord user ID.");
+          return { action: "assign", owner } as const;
+        }
+        case "priority": return { action: "metadata", change: metadataInput({ priority: data.priority }) } as const;
+        case "tag": return { action: "metadata", change: metadataInput({ tag: data.tag, remove: data.remove }) } as const;
+        default: invalid("Unknown bulk action.");
+      }
+    }
+    const op = operation();
+    type Outcome = { id: number; status: "success" | "conflict" | "failed"; message?: string; ownerVersion?: number };
+    const results: Outcome[] = [];
+    const connected = () => guild.client.guilds.cache.get(guild.id) === guild && store.webSessions.isActive(session.token);
+    async function apply({ id, ownerVersion }: typeof items[number]): Promise<Outcome> {
+      const conflict: Outcome = { id, status: "conflict", message: "Ticket closed, unavailable or ownership changed." };
+      const ticket = lookup.get(guild.id, id);
+      if (!ticket || !c.var.access.allows(id, "work")) return conflict;
+      let result: Outcome = { id, status: "conflict", message: "Another action is in progress." };
+      try {
+        await store.run(null, ticket.channel_id, async () => {
+          if (!connected() || !await stillAllowed(guild, session, ticket.id) || !connected()) {
+            result = { id, status: "failed", message: "Guild access could not be verified." };
+            return;
+          }
+          const current = lookup.get(guild.id, id);
+          if (!current || current.owner_version !== ownerVersion || current.channel_id !== ticket.channel_id) {
+            result = conflict;
+            return;
+          }
+          if (op.action === "metadata") {
+            metadata.change(current, user.id, op.change);
+            publish(current, { kind: "metadata" });
+          } else if (op.action === "assign") {
+            if (current.claimed_by !== op.owner || current.owner_sync_pending) {
+              const change = await updateOwnership(store, current, guild, textChannel(guild, current.channel_id), user, op.owner);
+              if (change.error) {
+                result = { id, status: change.status === 409 ? "conflict" : "failed", message: change.error };
+                return;
+              }
+              if (!change.synced) {
+                result = { id, status: "failed", message: "Owner saved. Discord controls need an update.",
+                  ownerVersion: ownerVersion + Number(current.claimed_by !== op.owner) };
+                return;
+              }
+            }
+          } else {
+            await closeFromInbox(guild, user, current, op.reason, () =>
+              connected() && lookup.get(guild.id, id)?.owner_version === ownerVersion);
+            if (lookup.get(guild.id, id)) {
+              result = conflict;
+              return;
+            }
+          }
+          result = { id, status: "success" };
+        });
+      } catch (error) {
+        return { id, status: "failed", message: error instanceof TicketCloseError ? error.message :
+          "Could not complete the action. Check the ticket channel and retry." };
+      }
+      return result;
+    }
+    let next = 0;
+    async function worker() {
+      while (next < items.length) {
+        const index = next++;
+        results[index] = await apply(items[index]);
+      }
+    }
+    await Promise.all([worker(), worker()]);
+    return c.json({ results });
+  });
+
   api.post("/tickets/:ticketId/:action", async c => {
     const ticket = ticketFor(c);
     const { guild, session } = c.var;
     const user = { id: session.user_id, tag: session.username };
     const action = c.req.param("action");
-    if (!["notes", "reply", "claim", "unclaim", "close"].includes(action)) return c.notFound();
-    const data = action === "claim" || action === "unclaim" ? {} : await body(c);
+    if (!["metadata", "read", "notes", "reply", "claim", "unclaim", "assign", "transfer", "sync-owner", "close"].includes(action)) return c.notFound();
+    const data = await body(c);
     let response: Response | undefined;
     await store.run(null, ticket.channel_id, async () => {
+      const mentions: string[] = [];
+      if (data.mentions !== undefined) {
+        if (!Array.isArray(data.mentions) || data.mentions.length > 5 ||
+            !(action === "notes" || (["assign", "transfer", "unclaim"].includes(action) && optional(data.summary, 1900))))
+          invalid("Mention up to five staff members in a private note.");
+        for (const id of new Set(data.mentions)) {
+          if (typeof id !== "string" || !/^\d{17,20}$/.test(id)) invalid("Enter valid Discord user IDs.");
+          const member = await guild.members.fetch({ user: id, force: true }).catch(() => null);
+          if (!member || member.id !== id || member.user?.bot ||
+              !policy.resolve(guild, member).allows(ticket.id, "work"))
+            invalid("Only staff with dashboard access to this ticket can be mentioned.");
+          mentions.push(id);
+        }
+      }
       const current = ticketFor(c);
+      if (action === "read") {
+        if (!Number.isSafeInteger(data.noteId)) invalid("Invalid note ID");
+        metadata.read.run(guild.id, ticket.id, data.noteId, user.id);
+        response = c.json({ ok: true });
+        return;
+      }
+      if (action === "metadata") {
+        metadata.change(current, user.id, metadataInput(data));
+        publish(current, { kind: "metadata" });
+        response = c.json({ ok: true });
+        return;
+      }
       if (action === "notes") {
         const note = store.ticketNotes.add({ guild_id: guild.id, ticket_id: ticket.id,
-          author_id: user.id, author_name: user.tag, content: inboxContent(data.content) })!;
-        const event = noteItem(note);
+          author_id: user.id, author_name: user.tag, content: inboxContent(data.content) }, mentions)!;
+        const event = noteItem(note, mentions);
         publish(current, event);
         response = c.json(event);
         return;
@@ -357,32 +632,29 @@ export function registerApi(app: Hono<WebEnv>, db: Database.Database, store: Tic
           ...(id ? { reply: { messageReference: id, failIfNotExists: false } } : {}),
         });
         const event = messageItem(sent, ticket.opener_id, undefined, guild);
-        store.tickets.recordMessage(guild.id, channel.id, "web:" + user.id, event.createdAt);
+        store.tickets.recordMessage(guild.id, channel.id, user.id, event.createdAt, true);
         publish(current, event);
         response = c.json(event);
         return;
       }
-      if (action === "claim" || action === "unclaim") {
-        const claimed_by = action === "claim" ? user.id : null;
-        assign.run(claimed_by, guild.id, ticket.id);
-        publish(current, { kind: "status", status: "open", claimed_by });
-        if (!claimed_by) {
-          response = c.json({ ok: true });
+      if (action !== "close") {
+        const version = data.ownerVersion ?? (action === "claim" ? 0 : undefined);
+        if (version !== current.owner_version ||
+            ((action === "claim" || action === "assign") && current.claimed_by) ||
+            ((action === "unclaim" || action === "transfer") && !current.claimed_by)) {
+          response = c.json({ error: "Ownership changed. Check the current owner and try again." }, 409);
           return;
         }
-        // Older tickets have no stored control message ID. Find Relay's first post.
-        await showClaim(current, user.tag, async () => {
-          const first = await channel.messages.fetch({ after: "0", limit: 10 });
-          return first.find(m => m.author.id === guild.client.user.id &&
-            m.embeds[0]?.title?.startsWith(`#${ticket.id} · `));
-        });
+        const target = action === "claim" ? user.id : action === "unclaim" ? null :
+          action === "sync-owner" ? current.claimed_by : required(data.ownerId, 20);
+        if ((action === "assign" || action === "transfer") &&
+            (!target || !/^\d{17,20}$/.test(target) || target === current.claimed_by))
+          invalid("Enter a different staff member’s Discord user ID.");
+        const result = await updateOwnership(store, current, guild, channel, user, target, optional(data.summary, 1900), undefined, mentions);
+        response = result.error ? c.json({ error: result.error }, result.status) : c.json(result);
+        return;
       } else {
-        const settings = store.settings.get(guild.id);
-        if (!settings?.ticket_log_channel_id) invalid("Configure a private ticket log before closing.");
-        const type = current.ticket_type_id && store.ticketTypes.get(guild.id, current.ticket_type_id);
-        await closeTicket({ guild, client: guild.client, user }, store, current, channel,
-          settings.ticket_log_channel_id, type ? type.name : "General Support",
-          optional(data.reason, 1024) ?? "No reason provided", !!settings.dm_transcript_to_opener);
+        await closeFromInbox(guild, user, current, optional(data.reason, 1024) ?? "No reason provided");
       }
       response = c.json({ ok: true });
     });
@@ -437,9 +709,9 @@ export function registerApi(app: Hono<WebEnv>, db: Database.Database, store: Tic
   api.get("/macros", c => {
     const rows = macros.list(c.var.guild.id);
     const id = c.req.query("ticketId");
-    if (id === undefined) return c.json(rows);
+    if (id === undefined) return c.var.access.capabilities.configure ? c.json(rows) : c.notFound();
     const ticket = lookup.get(c.var.guild.id, Number(id));
-    if (!ticket) return c.notFound();
+    if (!ticket || !c.var.access.allows(ticket.id, "work")) return c.notFound();
     return c.json(rows.map(m => ({ name: m.name, content: renderMacro(m.content, ticket, c.var.session.user_id) })));
   });
   api.post("/macros", async c => {
@@ -465,40 +737,25 @@ export function registerApi(app: Hono<WebEnv>, db: Database.Database, store: Tic
   api.delete("/macros/:id", c => macros.remove(c.var.guild.id, Number(c.req.param("id")))
     ? c.json({ ok: true }) : c.notFound());
 
-  const totals = db.prepare<{ guild: string; since: number }, {
-    openCount: number; closedInWindow: number; avgFirstResponseSeconds: number | null; slaBreachCount: number;
-  }>(`
-    SELECT count(*) FILTER (WHERE status='open') AS openCount,
-      count(*) FILTER (WHERE status='closed' AND closed_at>=@since) AS closedInWindow,
-      avg(unixepoch(first_response_at)-created_at) FILTER (WHERE created_at>=@since) AS avgFirstResponseSeconds,
-      count(*) FILTER (WHERE unixepoch(sla_alerted_at)>=@since) AS slaBreachCount
-    FROM tickets WHERE guild_id=@guild`);
-  // Tickets have no claim timestamp or responder ID. Attribute response time to
-  // the claimant (otherwise the closer), and count claims by ticket creation.
-  const leaderboard = db.prepare<{ guild: string; since: number; bot: string }, {
-    userId: string; claimedCount: number; closedCount: number; avgResponseSeconds: number | null;
-  }>(`
-    WITH activity AS (
-      SELECT claimed_by AS userId, 1 AS claimed, 0 AS closed,
-        unixepoch(first_response_at)-created_at AS seconds
-      FROM tickets WHERE guild_id=@guild AND created_at>=@since
-      UNION ALL
-      SELECT closed_by, 0, 1, CASE WHEN claimed_by IS NULL THEN unixepoch(first_response_at)-created_at END
-      FROM tickets WHERE guild_id=@guild AND status='closed' AND closed_at>=@since AND closed_by<>opener_id
-    )
-    SELECT userId, sum(claimed) AS claimedCount, sum(closed) AS closedCount, avg(seconds) AS avgResponseSeconds
-    FROM activity WHERE userId IS NOT NULL AND userId<>@bot
-    GROUP BY userId ORDER BY closedCount DESC, claimedCount DESC, userId`);
+  const report = ticketAnalytics(db);
   api.get("/analytics", c => {
     const days = Number(c.req.query("days") ?? 30);
-    if (!Number.isSafeInteger(days) || days < 1) invalid("Use a positive whole number of days.");
-    const { guild } = c.var;
-    const range = { guild: guild.id, since: Math.floor(Date.now() / 1000) - days * 86400 };
-    const staffLeaderboard = leaderboard.all({ ...range, bot: guild.client?.user?.id ?? "" }).map(row => ({
-      ...row, username: guild.members?.cache.get(row.userId)?.user.username
-        ?? guild.client?.users?.cache.get(row.userId)?.username ?? row.userId,
-    }));
-    return c.json({ ...totals.get(range), staffLeaderboard });
+    if (![7, 30, 90].includes(days)) invalid("Choose 7, 30 or 90 days.");
+    const { guild, session } = c.var;
+    const liveOnly = c.req.query("live") === "1";
+    const scope = c.var.access.scope("reporting", liveOnly);
+    const timestamp = Date.now();
+    const now = Math.floor(timestamp / 1000);
+    const { counts, owners, longestWaitMs } = queue(backlog.all(guild.id, scope, scope), guild.id, session.user_id, timestamp);
+    const username = (id: string) => guild.members?.cache?.get(id)?.user.username
+      ?? guild.client?.users?.cache.get(id)?.username ?? id;
+    const workload = [...owners].map(([userId, count]) => ({ userId, count, username: username(userId) }))
+      .sort((a, b) => b.count - a.count || a.userId.localeCompare(b.userId));
+    const live = { counts, openCount: counts.all, longestWaitMs, workload };
+    if (liveOnly) return c.json(live);
+    const stats = report({ scope, guild: guild.id, since: now - days * 86400, now }, guild.client?.user?.id ?? "", owners);
+    return c.json({ ...live, ...stats, staffLeaderboard: stats.staffLeaderboard.map(row =>
+      ({ ...row, username: username(row.userId) })) });
   });
 
   const settings = (guild_id: string) => store.settings.get(guild_id) ?? {
@@ -553,7 +810,7 @@ export function registerApi(app: Hono<WebEnv>, db: Database.Database, store: Tic
       return id;
     });
     return c.json(await publishPanel({
-      guild, channelId: textChannel(guild, data.channel_id).id, typeIds, layout,
+      guild, channelId: textChannel(guild, data.channel_id).id, typeIds, layout, appearance: panelAppearance(data, "#111114"),
       title: required(data.title, 256), description: required(data.description, 4096),
     }, store), 201);
   });
@@ -626,11 +883,10 @@ export function registerApi(app: Hono<WebEnv>, db: Database.Database, store: Tic
     const ids = distinct(data.role_ids, 5);
     const member = c.var.member;
     if (!member.permissions.has(PermissionFlagsBits.ManageRoles)) return c.json({ error: "Manage Roles required" }, 403);
-    const { buttons: options = {}, color = "#f5a524", buttons_per_row: width = 5 } = data;
+    const { buttons: options = {}, buttons_per_row: width = 5 } = data;
     if (!object(options)) invalid("Invalid button options");
     if (typeof width !== "number" || !Number.isInteger(width) || width < 1 || width > 5)
       invalid("Choose 1 to 5 buttons per row");
-    if (typeof color !== "string" || !/^#[0-9a-f]{6}$/i.test(color)) invalid("Invalid embed color");
     const buttons = ids.map(id => {
       const role = typeof id === "string" && guild.roles.cache.get(id);
       if (!role || !canAssign(role) ||
@@ -648,18 +904,8 @@ export function registerApi(app: Hono<WebEnv>, db: Database.Database, store: Tic
       if (emoji) button.setEmoji(emoji);
       return button;
     });
-    const embed = new EmbedBuilder().setColor(parseInt(color.slice(1), 16)).setTitle(required(data.title, 256))
-      .setDescription(optional(data.description, 4096) ?? "Select a role to add or remove it.");
-    const footer = optional(data.footer, 2048);
-    if (footer) embed.setFooter({ text: footer });
-    if (embed.length > 6000) invalid("Keep title, description and footer within 6000 characters");
-    for (const key of ["thumbnail", "image"]) {
-      const url = optional(data[key], 2048);
-      if (!url) continue;
-      if (!URL.canParse(url) || new URL(url).protocol !== "https:") invalid("Use HTTPS image URLs");
-      if (key === "thumbnail") embed.setThumbnail(url);
-      else embed.setImage(url);
-    }
+    const embed = panelEmbed(required(data.title, 256),
+      optional(data.description, 4096) ?? "Select a role to add or remove it.", panelAppearance(data, "#f5a524"));
     const components = [];
     for (let i = 0; i < buttons.length; i += width)
       components.push(new ActionRowBuilder<ButtonBuilder>().addComponents(buttons.slice(i, i + width)));

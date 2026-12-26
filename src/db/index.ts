@@ -110,6 +110,9 @@ export function migrate(db: Database.Database) {
     `);
 
     const columns = db.prepare<[string], { name: string }>("SELECT name FROM pragma_table_info(?)");
+    if (!columns.all("ticket_panels").some(c => c.name === "appearance_json")) {
+      db.exec("ALTER TABLE ticket_panels ADD COLUMN appearance_json TEXT NOT NULL DEFAULT '{}'");
+    }
     if (!columns.all("guild_settings").some(c => c.name === "dm_transcript_to_opener")) {
       db.exec("ALTER TABLE guild_settings ADD COLUMN dm_transcript_to_opener INTEGER NOT NULL DEFAULT 0");
       db.exec(seedDefaultType);
@@ -120,12 +123,19 @@ export function migrate(db: Database.Database) {
     }
     const existing = new Set(columns.all("tickets").map(c => c.name));
     for (const [name, definition] of Object.entries({
+      priority: "TEXT NOT NULL DEFAULT 'Normal' CHECK(priority IN ('Low','Normal','High','Urgent'))",
+      owner_version: "INTEGER NOT NULL DEFAULT 0",
+      owner_sync_pending: "INTEGER NOT NULL DEFAULT 0",
+      first_responder_id: "TEXT",
+      sla_target_minutes: "INTEGER",
       first_response_at: "TEXT",
       last_message_at: "TEXT",
       last_opener_message_at: "TEXT",
       last_staff_message_at: "TEXT",
       sla_alerted_at: "TEXT",
       inactivity_warned_at: "TEXT",
+      channel_deleted: "INTEGER NOT NULL DEFAULT 0",
+      type_removed: "INTEGER NOT NULL DEFAULT 0",
       channel_delete_at: "INTEGER",
       ticket_type_id: "INTEGER REFERENCES ticket_types(id) ON DELETE SET NULL",
       transcript_token: "TEXT",
@@ -136,15 +146,75 @@ export function migrate(db: Database.Database) {
       if (!existing.has(name)) db.exec(`ALTER TABLE tickets ADD COLUMN ${name} ${definition}`);
     }
     db.exec(`
+      CREATE TABLE IF NOT EXISTS dashboard_grants (
+        guild_id TEXT NOT NULL, role_id TEXT NOT NULL,
+        work INTEGER NOT NULL, archive INTEGER NOT NULL, reporting INTEGER NOT NULL, deleted INTEGER NOT NULL,
+        PRIMARY KEY(guild_id,role_id)
+      );
+      CREATE TRIGGER IF NOT EXISTS mark_removed_type BEFORE DELETE ON ticket_types BEGIN
+        UPDATE tickets SET type_removed=1 WHERE guild_id=OLD.guild_id AND ticket_type_id=OLD.id;
+      END;
+      CREATE VIRTUAL TABLE IF NOT EXISTS transcript_search USING fts5(body);
+      CREATE TABLE IF NOT EXISTS transcript_index (
+        ticket_id INTEGER PRIMARY KEY REFERENCES tickets(id) ON DELETE CASCADE,
+        state TEXT NOT NULL DEFAULT 'pending', checked_at INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS transcript_work ON transcript_index(checked_at,ticket_id);
+      CREATE TRIGGER IF NOT EXISTS transcript_removed AFTER DELETE ON transcript_index BEGIN
+        DELETE FROM transcript_search WHERE rowid=OLD.ticket_id;
+      END;
+      CREATE TRIGGER IF NOT EXISTS transcript_added AFTER INSERT ON tickets
+      WHEN NEW.status='closed' AND NEW.transcript_token IS NOT NULL BEGIN
+        INSERT INTO transcript_index(ticket_id) VALUES(NEW.id);
+      END;
+      CREATE TRIGGER IF NOT EXISTS transcript_changed AFTER UPDATE OF transcript_token,status,guild_id ON tickets
+      WHEN OLD.transcript_token IS NOT NEW.transcript_token OR OLD.status<>NEW.status OR OLD.guild_id<>NEW.guild_id BEGIN
+        DELETE FROM transcript_index WHERE ticket_id=OLD.id;
+        INSERT INTO transcript_index(ticket_id) SELECT NEW.id
+          WHERE NEW.status='closed' AND NEW.transcript_token IS NOT NULL;
+      END;
+      INSERT OR IGNORE INTO transcript_index(ticket_id)
+        SELECT id FROM tickets WHERE status='closed' AND transcript_token IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS tickets_by_creation ON tickets(guild_id,created_at);
       CREATE INDEX IF NOT EXISTS tickets_by_opener ON tickets(guild_id, opener_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS closed_by_date ON tickets(guild_id,closed_at DESC,id DESC) WHERE status='closed';
+      CREATE INDEX IF NOT EXISTS closed_by_opener ON tickets(guild_id,opener_id,closed_at DESC,id DESC) WHERE status='closed';
       CREATE INDEX IF NOT EXISTS open_ticket_guild ON tickets(guild_id) WHERE status = 'open';
       CREATE INDEX IF NOT EXISTS pending_ticket_deletions ON tickets(channel_delete_at) WHERE channel_delete_at IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS ticket_ownership_events (
+        guild_id TEXT NOT NULL, ticket_id INTEGER NOT NULL REFERENCES tickets(id),
+        version INTEGER NOT NULL, actor_id TEXT NOT NULL, previous_owner TEXT, new_owner TEXT,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now')),
+        PRIMARY KEY (guild_id, ticket_id, version)
+      );
       CREATE TABLE IF NOT EXISTS ticket_notes (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         ticket_id INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
         guild_id TEXT NOT NULL, author_id TEXT NOT NULL, author_name TEXT NOT NULL,
         content TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
       );
+      CREATE INDEX IF NOT EXISTS notes_by_ticket ON ticket_notes(guild_id,ticket_id,id);
+      CREATE TABLE IF NOT EXISTS ticket_mentions (
+        guild_id TEXT NOT NULL, ticket_id INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+        note_id INTEGER NOT NULL REFERENCES ticket_notes(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL, read_at TEXT, PRIMARY KEY(guild_id,ticket_id,note_id,user_id)
+      );
+      CREATE INDEX IF NOT EXISTS unread_mentions ON ticket_mentions(guild_id,user_id,ticket_id) WHERE read_at IS NULL;
+      CREATE TABLE IF NOT EXISTS ticket_tags (
+        guild_id TEXT NOT NULL, key TEXT NOT NULL, name TEXT NOT NULL CHECK(length(name) BETWEEN 1 AND 32),
+        PRIMARY KEY(guild_id,key)
+      );
+      CREATE TABLE IF NOT EXISTS ticket_tag_links (
+        guild_id TEXT NOT NULL, ticket_id INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+        key TEXT NOT NULL, PRIMARY KEY(guild_id,ticket_id,key),
+        FOREIGN KEY(guild_id,key) REFERENCES ticket_tags(guild_id,key)
+      );
+      CREATE TABLE IF NOT EXISTS ticket_metadata_events (
+        id INTEGER PRIMARY KEY, guild_id TEXT NOT NULL, ticket_id INTEGER NOT NULL REFERENCES tickets(id),
+        actor_id TEXT NOT NULL, content TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now'))
+      );
+      CREATE INDEX IF NOT EXISTS metadata_history ON ticket_metadata_events(guild_id,ticket_id,id);
       CREATE TABLE IF NOT EXISTS ticket_macros (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         guild_id TEXT NOT NULL, name TEXT NOT NULL, content TEXT NOT NULL,
@@ -193,6 +263,9 @@ export function migrate(db: Database.Database) {
           AND NOT EXISTS (SELECT 1 FROM migrated_status_guilds WHERE guild_id = legacy.guild_id);
       INSERT OR IGNORE INTO migrated_status_guilds SELECT guild_id FROM status_monitors;
     `);
+    if (!columns.all("ticket_notes").some(c => c.name === "dashboard_only")) {
+      db.exec("ALTER TABLE ticket_notes ADD COLUMN dashboard_only INTEGER NOT NULL DEFAULT 0");
+    }
     if (!columns.all("ticket_notes").some(c => c.name === "updated_at")) {
       db.exec("ALTER TABLE ticket_notes ADD COLUMN updated_at TEXT NULL");
     }

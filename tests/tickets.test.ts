@@ -183,7 +183,7 @@ it("blocks existing log settings pointing at another user's ticket on close", as
 });
 
 it("archives the beginning of a conversation longer than five Discord pages", async () => {
-  const { store, run, channel } = fixture("https://relay.example");
+  const { store, run, channel, db } = fixture("https://relay.example");
   const messages = Array.from({ length: 501 }, (_, i) => ({
     id: String(501 - i), author: { tag: "alex", displayAvatarURL: () => "" },
     createdTimestamp: 501 - i, content: "Message " + (501 - i), attachments: new Collection(),
@@ -197,6 +197,7 @@ it("archives the beginning of a conversation longer than five Discord pages", as
   await run("slash", "");
   const token = store.tickets.get(channel.id)?.transcript_token;
   const html = readFileSync(join(store.dataDir, "transcripts", token + ".html"), "utf8");
+  expect(db.prepare(`SELECT rowid FROM transcript_search WHERE transcript_search MATCH '"Message 501"'`).pluck().all()).toEqual([1]);
   expect(html).toContain("501 messages");
   expect(html.indexOf("Message 1</p>")).toBeGreaterThan(0);
   expect(html.indexOf("Message 1</p>")).toBeLessThan(html.indexOf("Message 501</p>"));
@@ -276,7 +277,7 @@ it("retries a failed channel deletion after restart without re-archiving or targ
   expect(fetch.mock.calls[0][0]).toBe(channel.id);
   expect(channel.delete).toHaveBeenCalledTimes(2);
   expect(log.send).toHaveBeenCalledOnce();
-  expect(restarted.tickets.get(channel.id)).toEqual({ ...archived, channel_delete_at: null });
+  expect(restarted.tickets.get(channel.id)).toEqual({ ...archived, channel_delete_at: null, channel_deleted: 1 });
 });
 
 it("resets the dropdown after each selection, including dismissed forms and duplicate attempts", async () => {
@@ -381,4 +382,49 @@ it("keeps a longer welcome in the controls message when it fits", async () => {
   await run("button", "ticket:open:1");
   expect(channel.send).toHaveBeenCalledOnce();
   expect(channel.send.mock.calls[0][0].embeds[0].toJSON().description).toContain(welcome);
+});
+
+it("serializes Discord claims and keeps the transferred owner after reopening SQLite", async () => {
+  const { store, interaction, guild, run, db } = fixture(undefined, true);
+  store.tickets.create("g", "ticket", "opener");
+  interaction.member.roles.cache.add("staff");
+  Object.assign(guild, { members: { fetch: async () => ({
+    ...interaction.member, id: "u", user: interaction.user, permissions: interaction.memberPermissions,
+  }) } });
+  Object.assign(interaction.message, { embeds: [{ title: "#1 · Support" }] });
+  await Promise.all([run("button", "ticket:claim"), run("button", "ticket:claim")]);
+  expect(interaction.message.edit).toHaveBeenCalledOnce();
+  expect(interaction.editReply).toHaveBeenCalledWith(expect.stringContaining("already in progress"));
+  const claimed = store.tickets.get("ticket")!;
+  expect(claimed).toMatchObject({ claimed_by: "u", owner_sync_pending: 0 });
+  store.tickets.changeOwner(claimed, interaction.user, "other", "handover");
+  db.close();
+  const reopened = openDatabase(store.dataDir);
+  try {
+    expect(createTicketStore(reopened).tickets.get("ticket")).toMatchObject({
+      claimed_by: "other", owner_version: 2, owner_sync_pending: 1,
+    });
+  } finally { reopened.close(); }
+});
+
+it("snapshots the configured SLA on creation, including disabled targets", () => {
+  const { store } = fixture();
+  const settings = store.settings.get("g")!;
+  store.settings.upsert({ ...settings, sla_alert_minutes: 10 });
+  store.open("g", "first", "u", 1, []);
+  store.settings.upsert({ ...settings, sla_alert_minutes: 0 });
+  expect(store.tickets.get("first")?.sla_target_minutes).toBe(10);
+  expect(store.open("g", "next", "u", 1, []).sla_target_minutes).toBe(0);
+});
+
+it("finishes closure and leaves pending work when indexing fails", async () => {
+  const { store, run, channel, db } = fixture();
+  await run("button", "ticket:open:1");
+  vi.spyOn(store, "indexTranscript").mockImplementation(() => { throw new Error("index unavailable"); });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  onTestFinished(() => { warn.mockRestore(); });
+  await run("slash", "");
+  expect(store.tickets.get(channel.id)?.status).toBe("closed");
+  expect(channel.delete).toHaveBeenCalledOnce();
+  expect(db.prepare("SELECT state FROM transcript_index").pluck().get()).toBe("pending");
 });

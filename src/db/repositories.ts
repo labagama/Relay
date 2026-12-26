@@ -23,15 +23,22 @@ export interface Ticket {
   channel_id: string;
   opener_id: string;
   claimed_by: string | null;
+  priority: "Low" | "Normal" | "High" | "Urgent";
+  owner_version: number;
+  owner_sync_pending: number;
   status: "open" | "closed";
   created_at: number;
   closed_at: number | null;
   channel_delete_at: number | null;
+  channel_deleted: number;
+  type_removed: number;
   ticket_type_id: number | null;
   transcript_token: string | null;
   close_reason: string | null;
   closed_by: string | null;
   form_answers_json: string;
+  first_responder_id: string | null;
+  sla_target_minutes: number | null;
   first_response_at: string | null;
   last_message_at: string | null;
   last_opener_message_at: string | null;
@@ -77,19 +84,37 @@ export function createRepositories(db: Database.Database) {
     seed.run(settings.guild_id);
   });
 
-  const createTicket = db.prepare<[string, string, string], Ticket>(`
-    INSERT INTO tickets (guild_id, channel_id, opener_id) VALUES (?, ?, ?) RETURNING *
+  const createTicket = db.prepare<[string, string, string, string], Ticket>(`
+    INSERT INTO tickets (guild_id, channel_id, opener_id, sla_target_minutes)
+    VALUES (?, ?, ?, COALESCE((SELECT sla_alert_minutes FROM guild_settings WHERE guild_id=?),0)) RETURNING *
   `);
   const getTicket = db.prepare<[string], Ticket>("SELECT * FROM tickets WHERE channel_id = ?");
   const findOpen = db.prepare<[string, string], Ticket>(`
     SELECT * FROM tickets WHERE guild_id = ? AND opener_id = ? AND status = 'open'
   `);
-  const claimTicket = db.prepare<[string, string]>(`
-    UPDATE tickets SET claimed_by = ?
-    WHERE channel_id = ? AND status = 'open' AND claimed_by IS NULL
+  const v3 = v3Repositories(db);
+  const setOwner = db.prepare(`
+    UPDATE tickets SET claimed_by=?, owner_version=owner_version+1, owner_sync_pending=1
+    WHERE guild_id=? AND id=? AND status='open' AND owner_version=? AND claimed_by IS ?
   `);
-  const closeTicket = db.prepare<[string | null, string]>(`
-    UPDATE tickets SET status = 'closed', closed_at = unixepoch(), close_reason = ?
+  const logOwner = db.prepare(`
+    INSERT INTO ticket_ownership_events (guild_id,ticket_id,version,actor_id,previous_owner,new_owner)
+    VALUES (?,?,?,?,?,?)
+  `);
+  const synced = db.prepare(`
+    UPDATE tickets SET owner_sync_pending=0 WHERE guild_id=? AND id=? AND owner_version=?
+  `);
+  const changeOwner = db.transaction((ticket: Ticket, actor: { id: string; tag: string },
+    owner: string | null, summary?: string | null, mentions: string[] = []) => {
+    const { guild_id, id, owner_version, claimed_by } = ticket;
+    if (owner === claimed_by || !setOwner.run(owner, guild_id, id, owner_version, claimed_by).changes) return;
+    logOwner.run(guild_id, id, owner_version + 1, actor.id, claimed_by, owner);
+    const note = summary ? v3.ticketNotes.add({ guild_id, ticket_id: id, author_id: actor.id,
+      author_name: actor.tag, content: summary }, mentions, true) : undefined;
+    return { note, version: owner_version + 1 };
+  });
+  const closeTicket = db.prepare<[string | null, string | null, string]>(`
+    UPDATE tickets SET status = 'closed', closed_at = unixepoch(), close_reason = ?, closed_by = ?
     WHERE channel_id = ? AND status = 'open'
   `);
   const pendingDeletes = db.prepare<[], Pick<Ticket, "id" | "guild_id" | "channel_id">>(`
@@ -97,20 +122,22 @@ export function createRepositories(db: Database.Database) {
     WHERE status='closed' AND transcript_token IS NOT NULL AND channel_delete_at <= unixepoch()
   `);
   const channelDeleted = db.prepare<[number]>(`
-    UPDATE tickets SET channel_delete_at=NULL WHERE id=? AND status='closed'
+    UPDATE tickets SET channel_delete_at=NULL, channel_deleted=1 WHERE id=? AND status='closed'
   `);
 
   const active = db.prepare<[], Ticket>("SELECT * FROM tickets WHERE status='open'");
-  const activity = db.prepare<{ guild: string; channel: string; author: string; at: string }>(`
+  const activity = db.prepare<{ guild: string; channel: string; author: string; at: string; staff: number }>(`
     UPDATE tickets SET
       last_message_at=CASE WHEN julianday(last_message_at)>julianday(@at) THEN last_message_at ELSE @at END,
-      last_opener_message_at=CASE WHEN opener_id<>@author OR julianday(last_opener_message_at)>julianday(@at)
+      last_opener_message_at=CASE WHEN (@staff OR opener_id<>@author) OR julianday(last_opener_message_at)>julianday(@at)
         THEN last_opener_message_at ELSE @at END,
-      inactivity_warned_at=CASE WHEN opener_id=@author AND julianday(@at)>=julianday(inactivity_warned_at)
+      inactivity_warned_at=CASE WHEN (NOT @staff AND opener_id=@author) AND julianday(@at)>=julianday(inactivity_warned_at)
         THEN NULL ELSE inactivity_warned_at END,
-      last_staff_message_at=CASE WHEN opener_id=@author OR julianday(last_staff_message_at)>julianday(@at)
+      last_staff_message_at=CASE WHEN (NOT @staff AND opener_id=@author) OR julianday(last_staff_message_at)>julianday(@at)
         THEN last_staff_message_at ELSE @at END,
-      first_response_at=CASE WHEN opener_id<>@author THEN COALESCE(first_response_at,@at) ELSE first_response_at END
+      first_responder_id=CASE WHEN first_response_at IS NULL AND (@staff OR opener_id<>@author)
+        THEN @author ELSE first_responder_id END,
+      first_response_at=CASE WHEN (@staff OR opener_id<>@author) THEN COALESCE(first_response_at,@at) ELSE first_response_at END
     WHERE guild_id=@guild AND channel_id=@channel AND status='open'
   `);
   const keep = db.prepare<[string, number]>(`
@@ -144,7 +171,7 @@ export function createRepositories(db: Database.Database) {
   const deleteMonitor = db.prepare<[string]>("DELETE FROM status_monitors WHERE guild_id = ?");
 
   return {
-    ...v3Repositories(db),
+    ...v3,
     ticketTypes: ticketTypeRepository(db),
     ticketPanels: panelRepository(db),
     webSessions: sessionRepository(db),
@@ -154,17 +181,23 @@ export function createRepositories(db: Database.Database) {
     },
     tickets: {
       active: () => active.all(),
-      recordMessage: (guild: string, channel: string, author: string, at: string) =>
-        activity.run({ guild, channel, author, at }),
+      recordMessage: (guild: string, channel: string, author: string, at: string, staff = false) =>
+        activity.run({ guild, channel, author, at, staff: Number(staff) }),
       markAlert: (id: number, at: string) => alert.run(at, id),
       markWarning: (ticket: Ticket, at: string) => warn.run(at, ticket.id, ticket.last_opener_message_at),
       keepOpen: (id: number, at: string) => keep.run(at, id).changes === 1,
       create: (guildId: string, channelId: string, openerId: string) =>
-        createTicket.get(guildId, channelId, openerId)!,
+        createTicket.get(guildId, channelId, openerId, guildId)!,
       get: (channelId: string) => getTicket.get(channelId),
       findOpen: (guildId: string, openerId: string) => findOpen.get(guildId, openerId),
-      claim: (channelId: string, staffId: string) => claimTicket.run(staffId, channelId).changes === 1,
-      close: (channelId: string, reason: string | null = null) => closeTicket.run(reason, channelId).changes === 1,
+      changeOwner,
+      ownerSynced: (ticket: Ticket, version: number) => synced.run(ticket.guild_id, ticket.id, version),
+      claim(channelId: string, staffId: string) {
+        const ticket = getTicket.get(channelId);
+        return !!ticket && !ticket.claimed_by && !!changeOwner(ticket, { id: staffId, tag: staffId }, staffId);
+      },
+      close: (channelId: string, reason: string | null = null, closer: string | null = null) =>
+        closeTicket.run(reason, closer, channelId).changes === 1,
       pendingDeletes: () => pendingDeletes.all(),
       channelDeleted: (id: number) => channelDeleted.run(id),
     },

@@ -1,4 +1,4 @@
-import { takeDashboard, saveDashboard, trackForm } from './refresh.js?v=2';
+import { takeDashboard, saveDashboard, trackForm } from './refresh.js?v=3';
 const $ = selector => document.querySelector(selector);
 const page = $('#page');
 const guild = $('#guild');
@@ -56,15 +56,21 @@ function notify(message, error = false) {
   timer = setTimeout(() => notice.replaceChildren(), 5000);
 }
 
-async function request(path, method = 'GET', data) {
+async function request(path, method = 'GET', data, timeout = 30000) {
   const response = await fetch(path, {
-    method, signal: AbortSignal.timeout(30000),
+    method, signal: AbortSignal.timeout(timeout),
     headers: data && { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
   });
   if (response.status === 401) {
     login();
     throw new Error('Sign in to continue.');
+  }
+  if (response.status === 403 && path.startsWith('/api/guilds/' + guild.value + '/') && !can('configure')) {
+    saveDashboard(null);
+    account = undefined;
+    location.reload();
+    throw new Error('Dashboard permissions changed.');
   }
   const result = await response.json().catch(() => undefined);
   if (!response.ok || result === undefined) throw new Error(result?.error || 'Request failed. Please try again.');
@@ -95,6 +101,7 @@ function login() {
   revision++;
   $('header').hidden = true;
   editor.close();
+  for (const nav of document.querySelectorAll('.ticket-nav,.config-nav')) nav.hidden = true;
   guild.hidden = servers.hidden = $('.tabs').hidden = page.hidden = true;
   $('#account').replaceChildren();
   welcome.hidden = false;
@@ -115,10 +122,16 @@ const views = [
   ['Routing & Defaults', settings, 'M3 6h18M3 18h18M8 3v6M16 15v6'],
   ['Ticket Types', ticketTypes, 'M3 5h18v5a2 2 0 0 0 0 4v5H3v-5a2 2 0 0 0 0-4zM15 8v2m0 4v2'],
   ['Publish Panel', panel, 'M3 4h18v16H3zM3 10h18M10 10v10'],
-  ['Transcripts & Analytics', transcripts, 'M5 3h14v18H5zM9 8h6M9 12h6M9 16h4'],
+  ['Archive', transcripts, 'M5 3h14v18H5zM9 8h6M9 12h6M9 16h4'],
+  ['Overview', overview],
   ['Forums', forums, 'M3 4h18v13H9l-6 4zM7 9h10M7 13h6'],
   ['Monitors & Roles', statusMonitor, 'M2 12h5l3-9 4 18 3-9h5'],
 ];
+
+const permissions = new Map();
+const can = key => permissions.get(guild.value)?.[key];
+const viewAllowed = ([, render]) => can(render === inbox ? 'work' : render === transcripts ? 'archive'
+  : render === overview ? 'reporting' : 'configure');
 
 let current = 0;
 let revision = 0;
@@ -130,19 +143,19 @@ const icons = new Map();
 const badge = el('code', { className: 'inbox-count' });
 let stopInbox = () => {};
 
-function watchQueue(update, disconnect = () => {}) {
+function watchQueue(update, disconnect = () => {}, onError = () => {}) {
   let stopped = false;
   let sequence = 0;
   async function refresh() {
     if (stopped) return;
     const requestId = ++sequence;
     try {
-      const tickets = await api('tickets/open');
+      const { tickets, counts, tags } = await api('tickets/open?counts=' + (update ? 'include' : 'only'));
       if (stopped || requestId !== sequence) return;
-      badge.textContent = tickets.length;
-      update(tickets);
+      badge.textContent = counts.all;
+      update?.(tickets, counts, tags);
     } catch (error) {
-      if (!stopped) notify(error.message, true);
+      if (!stopped && requestId === sequence) { notify(error.message, true); onError(); }
     }
   }
   const timer = setInterval(refresh, 15000);
@@ -233,6 +246,11 @@ function messageBody(item) {
   return body;
 }
 
+function ownerName(t) {
+  if (!t.claimed_by) return 'Unassigned';
+  return t.claimedByUsername && t.claimedByUsername !== 'Unknown user' ? '@' + t.claimedByUsername : t.claimed_by;
+}
+
 function ticketContext(t, openerId) {
   const id = t.openerId ?? t.opener_id ?? openerId ??
     t.openerAvatar?.match(/^https:\/\/cdn\.discordapp\.com\/(?:guilds\/\d+\/users|avatars)\/(\d{17,20})\//)?.[1];
@@ -245,7 +263,7 @@ function ticketContext(t, openerId) {
   copy.title = 'Copy Discord ID';
   const details = el('dl');
   for (const [label, value] of [
-    ['Status', t.claimed_by ? 'Claimed by @' + t.claimedByUsername : 'Open'],
+    ['Owner', ownerName(t)],
     ['Ticket type', t.ticketTypeName], ['Channel', '#' + t.channel_name],
     ['Opened', relativeTime(t.createdAt)],
     ['First response', t.firstResponseAt ? new Date(t.firstResponseAt).toLocaleString() : 'Pending'],
@@ -261,7 +279,7 @@ function ticketContext(t, openerId) {
     el('h3', {}, 'Details'), details, el('h3', {}, 'Intake form'), answers);
 }
 
-function conversationFeed(timeline, jump, path, reply, identify) {
+function conversationFeed(timeline, jump, path, reply, identify, unread, read) {
   const items = new Map(), cards = new Map();
   const key = item => item.kind + item.id;
   let following = true;
@@ -316,11 +334,11 @@ function conversationFeed(timeline, jump, path, reply, identify) {
   }
 
   function populate(card, item) {
-    const note = item.kind === 'note';
+    const note = item.kind !== 'message';
     const meta = div('row byline', el('strong', {}, item.authorName));
     if (note || item.isStaffReply || item.staff || item.isBot) {
       meta.append(el('span', { className: item.isBot && !item.isStaffReply ? 'pill' : 'staff-label' },
-        note ? 'Internal note · Staff only' : item.isStaffReply || item.staff ? 'Staff' : 'Bot'));
+        item.kind === 'event' ? 'Staff activity' : note ? 'Internal note · Staff only' : item.isStaffReply || item.staff ? 'Staff' : 'Bot'));
     }
     const time = new Date(item.createdAt).toTimeString().slice(0, 5);
     meta.append(el('small', {}, time));
@@ -339,6 +357,12 @@ function conversationFeed(timeline, jump, path, reply, identify) {
       }, 'quote'));
     }
     const body = messageBody(item);
+    if (item.mentions?.length) body.prepend(el('small', { className: 'mention' },
+      item.mentions.map(id => id === account ? '@You' : '@' + id).join(' ')));
+    if (item.kind === 'note' && unread().includes(item.id)) {
+      const mark = button('Mark mention read', () => read(item.id, mark));
+      body.append(mark);
+    }
     if (item.editedAt) body.append(el('small', {}, ' (edited)'));
     const actions = div('message-actions');
     if (!note) actions.append(button('Reply', () => reply(item)));
@@ -392,33 +416,198 @@ function conversationFeed(timeline, jump, path, reply, identify) {
   return { merge, latest, items };
 }
 
+const priorities = ['Low', 'Normal', 'High', 'Urgent'];
+
 async function inbox() {
   return saved => {
     const queue = div('queue', 'Loading tickets…');
     const pane = div('conversation');
     const context = el('aside', { className: 'ticket-context' });
     const search = el('input', { type: 'search', placeholder: 'Search #ID, user, type...', ariaLabel: 'Search tickets', value: saved?.search ?? '' });
-    let tickets = [], selected, stream, filter = 0, updateHeader, conversation;
+    let tickets = [], selected, stream, updateHeader, conversation;
     let resume = saved?.conversation;
-    const filters = segments(['All', 'Unclaimed', 'Waiting'], i => { filter = i; draw(); });
-    const ticketDrafts = new Map();
-    const workspace = div('inbox', div('ticket-list', search, filters, queue), pane, context);
-    page.append(workspace);
+    let response = saved?.response ?? (saved?.filter === 2 ? 'staff' : 'all');
+    let owner = saved?.owner ?? (saved?.filter === 1 ? 'unassigned' : '');
+    const ticketDrafts = new Map(saved?.drafts ?? []);
+    const rules = {
+      all: () => true, staff: t => t.waiting, customer: t => !t.waiting,
+      overdue: t => t.overdue, unassigned: t => !t.claimed_by, mine: t => t.claimed_by === account,
+    };
+    const filters = div('queue-filters');
+    const controls = new Map();
+    for (const [key, name] of Object.entries({ all: 'All', staff: 'Awaiting staff', customer: 'Awaiting customer',
+      overdue: 'Overdue', unassigned: 'Unassigned', mine: 'Mine' })) {
+      const control = button(name, () => {
+        if (key === 'mine' || key === 'unassigned') owner = owner === key ? '' : key;
+        else response = key;
+        draw();
+      });
+      control.append(el('code', {}, '…'));
+      controls.set(key, control);
+      filters.append(control);
+    }
+    const choices = { ...saved?.choices };
+    function filter(key, title, values = []) {
+      const field = el('select', { ariaLabel: title, onchange: () => { choices[key] = field.value; draw(); } });
+      function fill(options) {
+        const entries = new Map(options.map(value => Array.isArray(value) ? value : [value, value]));
+        if (choices[key] && !entries.has(choices[key])) entries.set(choices[key], choices[key]);
+        field.replaceChildren(new Option(title, ''), ...Array.from(entries, ([id, name]) => new Option(name, id)));
+        field.value = choices[key] || '';
+      }
+      fill(values);
+      return { field, fill };
+    }
+    const priority = filter('priority', 'All priorities', priorities);
+    const tag = filter('tag', 'All tags');
+    const type = filter('type', 'All types');
+    const sort = filter('sort', 'Overdue first', [['priority', 'Priority first'], ['wait', 'Longest wait']]);
+    const owned = button('', () => { owner = ''; draw(); });
+    const mentions = button('Mentions', () => { choices.mentions = !choices.mentions; draw(); });
+    const extra = div('queue-options', priority.field, tag.field, type.field, sort.field, mentions, owned);
+    const catalog = el('datalist', { id: 'guild-tags' });
+    const picked = new Map();
+    const selection = el('small', { role: 'status' });
+    const review = button('Bulk actions', bulkActions, 'primary');
+    const bar = div('bulk-bar', selection, div('row', review, button('Clear', () => {
+      picked.clear();
+      draw();
+      search.focus();
+    })));
+    bar.hidden = true;
+    const dialog = el('dialog', { ariaLabel: 'Bulk ticket actions', onclose: () => {
+      if (bar.hidden) search.focus();
+    } });
+    const workspace = div('inbox', div('ticket-list', search, filters, extra, catalog, bar, queue), pane, context);
+    page.append(workspace, dialog);
+
+    function showSelection() {
+      bar.hidden = !picked.size;
+      selection.textContent = picked.size + ' selected · ' + [...picked.keys()].map(id => '#' + id).join(', ');
+    }
+
+    function bulkActions() {
+      const items = [...picked.values()];
+      const ids = items.map(t => '#' + t.id).join(', ');
+      const heading = el('h1', {}, 'Bulk actions');
+      const body = div('card bulk-summary');
+      const cancel = button('Cancel', () => dialog.close());
+      const content = div('editor-content', heading, body);
+      dialog.replaceChildren(content);
+      const action = el('select', {}, new Option('Assign or transfer', 'assign'), new Option('Set priority', 'priority'),
+        new Option('Add tag', 'tag'), new Option('Remove tag', 'remove'), new Option('Close tickets', 'close'));
+      const fields = div('bulk-fields');
+      const submit = el('button', { type: 'submit', className: 'primary' });
+      const reason = el('textarea', { required: true, rows: 4, maxLength: 1024 });
+      const target = el('input', { required: true, pattern: '[0-9]{17,20}', inputMode: 'numeric', maxLength: 20 });
+      const level = el('select', {}, ...priorities.map(name => new Option(name, name)));
+      const tagName = el('input', { required: true, maxLength: 32, pattern: '.*\\S.*' });
+      tagName.setAttribute('list', catalog.id);
+      function choose() {
+        submit.textContent = action.value === 'close' ? 'Review closure' : 'Apply to ' + items.length;
+        fields.replaceChildren(action.value === 'close' ? label('Reason shown in each transcript', reason)
+          : action.value === 'assign' ? label('New owner’s Discord user ID', target)
+          : action.value === 'priority' ? label('Priority', level) : label('Tag', tagName));
+      }
+      action.onchange = choose;
+      reason.oninput = () => reason.setCustomValidity(reason.value.trim() ? '' : 'Enter a reason.');
+      choose();
+      const form = el('form', { className: 'card' }, el('p', {}, items.length + ' selected · ' + ids),
+        label('Action', action), fields, div('actions row', cancel, submit));
+      function edit() {
+        heading.textContent = 'Bulk actions';
+        content.replaceChildren(heading, form);
+        action.focus();
+      }
+      const outcomes = new Map();
+      async function run(payload, batch) {
+        if (!outcomes.size && batch.some(t => !picked.has(t.id))) {
+          dialog.close();
+          notify('The queue changed. Review the remaining selection before applying actions.', true);
+          return;
+        }
+        dialog.oncancel = event => event.preventDefault();
+        heading.textContent = 'Processing ' + batch.length + ' tickets…';
+        content.replaceChildren(heading, body);
+        body.replaceChildren(el('p', { role: 'status' }, 'Waiting for ticket updates…'));
+        const done = button('Done', () => dialog.close());
+        try {
+          const { results } = await request('/api/guilds/' + guild.value + '/tickets/bulk', 'POST', {
+            ...payload, items: batch.map(({ id, ownerVersion }) => ({ id, ownerVersion })),
+          }, 180000);
+          for (const result of results) {
+            outcomes.set(result.id, result);
+            picked.delete(result.id);
+          }
+          draw();
+          heading.textContent = 'Bulk results';
+          const failed = batch.filter(t => outcomes.get(t.id).status === 'failed').map(t => ({
+            id: t.id, ownerVersion: outcomes.get(t.id).ownerVersion ?? t.ownerVersion,
+          }));
+          body.replaceChildren(...items.map(t => {
+            const result = outcomes.get(t.id);
+            return div('bulk-result', el('strong', {}, '#' + t.id + ' · ' + result.status),
+              result.message ? el('p', {}, result.message) : '');
+          }));
+          const actions = div('row actions', done);
+          if (failed.length) actions.append(button('Retry failed (' + failed.length + ')', () => run(payload, failed), 'primary'));
+          body.append(actions);
+        } catch (error) {
+          heading.textContent = 'Results unavailable';
+          body.replaceChildren(el('p', { role: 'alert' }, error.message + ' Check the queue before trying again.'), done);
+        } finally {
+          dialog.oncancel = null;
+          done.focus({ preventScroll: true });
+          content.scrollTop = 0;
+          refresh();
+        }
+      }
+      form.onsubmit = event => {
+        event.preventDefault();
+        if (action.value === 'close') {
+          const payload = { action: 'close', reason: reason.value.trim(), confirmed: true };
+          heading.textContent = 'Close ' + items.length + ' tickets?';
+          const back = button('Back', edit);
+          body.replaceChildren(el('p', {}, 'Relay will archive each transcript, log the closure and delete these channels.'),
+            ...items.map(t => el('p', {}, '#' + t.id + ' · ' + t.openerUsername + ' · ' + ownerName(t))),
+            el('strong', {}, 'Reason'), el('p', { className: 'bulk-reason' }, payload.reason),
+            div('row actions', back, button('Confirm closure', () => run(payload, items), 'primary')));
+          content.replaceChildren(heading, body);
+          back.focus({ preventScroll: true });
+          content.scrollTop = 0;
+        } else {
+          run(action.value === 'assign' ? { action: 'assign', ownerId: target.value }
+            : action.value === 'priority' ? { action: 'priority', priority: level.value }
+            : { action: 'tag', tag: tagName.value, remove: action.value === 'remove' }, items);
+        }
+      };
+      edit();
+      dialog.showModal();
+    }
     search.oninput = draw;
-    if (saved?.filter) filters.children[saved.filter]?.click();
-    snapshot = () => ({ filter, search: search.value, conversation: selected ? conversation() : resume });
+    snapshot = () => ({ response, owner, choices, search: search.value, drafts: [...ticketDrafts],
+      conversation: selected ? conversation() : resume });
     function reset() {
       if (selected) ticketDrafts.set(selected, conversation());
+      editor.close();
       stream?.close();
+      const prior = selected;
       stream = selected = undefined;
       workspace.classList.remove('active', 'show-context');
       context.replaceChildren();
       pane.replaceChildren(div('blank', el('h2', {}, tickets.length ? 'Select a ticket' : 'Inbox clear'),
         el('p', {}, tickets.length ? 'Choose a conversation from the queue.' : 'New tickets will appear here.')));
       draw();
+      if (prior) (queue.querySelector('[data-ticket="' + prior + '"]') ?? search).focus();
     }
-    const refresh = watchQueue(rows => {
+    const refresh = watchQueue((rows, counts, tags) => {
+      tag.fill(tags);
+      type.fill(rows.map(t => [String(t.typeId ?? 'general'), t.ticketTypeName]));
+      catalog.replaceChildren(...tags.map(name => new Option(name, name)));
       tickets = rows;
+      for (const [key, control] of controls) control.lastChild.textContent = counts[key];
+      const openIds = new Set(rows.map(t => t.id));
+      for (const id of ticketDrafts.keys()) if (!openIds.has(id)) ticketDrafts.delete(id);
       const ticket = rows.find(t => t.id === resume?.id);
       if (ticket) open(ticket, resume);
       resume = undefined;
@@ -426,23 +615,58 @@ async function inbox() {
       if (!active) return reset();
       updateHeader(active);
       draw();
-    }, () => stream?.close());
+    }, () => stream?.close(), () => {
+      if (!tickets.length) queue.replaceChildren(div('blank', 'Queue unavailable. ', button('Retry', refresh)));
+    });
 
     function draw() {
+      const focused = queue.contains(document.activeElement) ? document.activeElement.dataset : {};
+      const visible = new Set();
+      for (const [key, control] of controls)
+        control.setAttribute('aria-pressed', String(key === response || key === owner));
       queue.replaceChildren();
       const query = search.value.trim().toLowerCase();
-      for (const t of tickets) {
-        if ((filter === 1 && t.claimed_by) || (filter === 2 && !t.waiting)) continue;
+      mentions.setAttribute('aria-pressed', String(!!choices.mentions));
+      mentions.textContent = 'Mentions · ' + tickets.filter(t => t.unreadMentions.length).length + ' unread';
+      owned.hidden = !owner || owner in rules;
+      if (!owned.hidden) owned.textContent = 'Owner · ' + (tickets.find(t => t.claimed_by === owner)?.claimedByUsername || owner) + ' ×';
+      const rows = choices.sort === 'wait' ? [...tickets].sort((a, b) => b.waiting_ms - a.waiting_ms)
+        : choices.sort === 'priority' ? [...tickets].sort((a, b) =>
+        priorities.indexOf(b.priority) - priorities.indexOf(a.priority) || b.waiting_ms - a.waiting_ms) : tickets;
+      for (const t of rows) {
+        if ((choices.priority && t.priority !== choices.priority) || (choices.tag && !t.tags.includes(choices.tag)) ||
+            (choices.type && String(t.typeId ?? 'general') !== choices.type) ||
+            (choices.mentions && !t.unreadMentions.length)) continue;
+        if (!rules[response](t) || (owner && !(rules[owner]?.(t) ?? (t.claimed_by === owner)))) continue;
         if (!('#' + t.id + ' ' + t.openerUsername + ' ' + t.ticketTypeName).toLowerCase().includes(query)) continue;
         const row = button('', () => open(t), 'ticket-row');
         row.setAttribute('aria-pressed', String(t.id === selected));
-        const dot = el('span', { className: t.waiting ? 'dot waiting' : 'dot', title: t.waiting ? 'Waiting on staff' : 'Answered' });
+        row.dataset.ticket = t.id;
+        const status = el('small', { className: t.overdue ? 'overdue' : '' },
+          t.overdue ? 'Overdue' : t.waiting ? 'Awaiting staff' : 'Awaiting customer');
         row.append(div('row', avatar(t.openerUsername, t.openerAvatar), el('code', {}, '#' + t.id),
           el('strong', {}, t.openerUsername), el('small', {}, relativeTime(t.lastMessageAt || t.createdAt))),
-          div('snippet', t.lastMessagePreview || (t.lastMessageAt ? 'Discord message' : 'No messages yet')),
-          div('row', el('span', { className: 'pill' }, t.ticketTypeName), dot));
-        queue.append(row);
+          div('snippet', t.lastMessagePreview || 'Preview unavailable'),
+          div('row', el('span', { className: 'pill' }, t.ticketTypeName), status),
+          div('row', div('snippet', ownerName(t)), el('small', {}, 'Opened ' + relativeTime(t.createdAt).toLowerCase())));
+        row.append(div('snippet', [t.unreadMentions.length ? '@You' : '', t.priority, ...t.tags].filter(Boolean).join(' · ')));
+        visible.add(t.id);
+        const box = el('input', { type: 'checkbox', checked: picked.has(t.id), ariaLabel: 'Select ticket #' + t.id });
+        box.dataset.pick = t.id;
+        box.onchange = () => {
+          if (!box.checked) picked.delete(t.id);
+          else if (picked.size === 10) {
+            box.checked = false;
+            notify('Select up to 10 tickets at a time.', true);
+          } else picked.set(t.id, t);
+          showSelection();
+        };
+        queue.append(div('queue-entry', el('label', {}, box), row));
+        if (row.dataset.ticket === focused.ticket) row.focus({ preventScroll: true });
+        if (box.dataset.pick === focused.pick) box.focus({ preventScroll: true });
       }
+      for (const id of picked.keys()) if (!visible.has(id)) picked.delete(id);
+      showSelection();
       if (!queue.childElementCount) queue.append(div('blank', 'No tickets in this queue.'));
     }
 
@@ -450,6 +674,7 @@ async function inbox() {
       if (ticket.id === selected) return;
       if (selected) ticketDrafts.set(selected, conversation());
       previous ??= ticketDrafts.get(ticket.id);
+      ticketDrafts.delete(ticket.id);
       stream?.close();
       selected = ticket.id;
       workspace.classList.add('active');
@@ -458,12 +683,41 @@ async function inbox() {
       const path = 'tickets/' + selected + '/';
       const title = div('ticket-title');
       let openerId;
-      const claim = button('Claim', () => act(ticket.claimed_by ? 'unclaim' : 'claim', {}, claim));
+      const claim = button('Claim', () => ticket.claimed_by ? handover('unclaim', 'Unassign') :
+        act('claim', { ownerVersion: ticket.ownerVersion }, claim));
+      const assign = button('Assign', () => handover(ticket.claimed_by ? 'transfer' : 'assign', assign.textContent));
+      const retry = button('Retry Discord update', () => act('sync-owner', { ownerVersion: ticket.ownerVersion }, retry));
+
+      function handover(action, name) {
+        const { ownerVersion } = ticket;
+        const target = el('input', { required: true, inputMode: 'numeric', pattern: '[0-9]{17,20}', maxLength: 20 });
+        const mentionOwner = check('Mention new owner in note (eligible staff only)', 'mention');
+        const summary = el('textarea', { rows: 4, maxLength: 1900 });
+        const save = el('button', { className: 'primary' }, name);
+        const node = el('form', { className: 'card' }, el('p', {}, 'Current owner · ' + ownerName(ticket)));
+        if (action !== 'unclaim') node.append(label('Staff Discord user ID', target),
+          el('small', {}, 'The new owner must already have access to this channel.'));
+        node.append(label('Private handover note (optional)', summary),
+          action === 'unclaim' ? '' : mentionOwner,
+          div('row actions', button('Cancel', () => editor.close()), save));
+        node.onsubmit = async event => {
+          event.preventDefault();
+          const saved = await act(action, { ownerVersion, ownerId: target.value, summary: summary.value.trim(),
+            mentions: mentionOwner.querySelector('input').checked ? [target.value] : undefined }, save);
+          if (saved && editor.contains(node)) {
+            editor.close();
+            if (editor.contains(notice)) document.body.append(notice);
+          }
+        };
+        editor.replaceChildren(div('editor-content', el('h1', { id: 'editor-title' }, name + ' ticket #' + ticket.id), node));
+        editor.showModal();
+      }
       const close = button('Close', () => {
         const reason = prompt('Close ticket #' + ticket.id + '? Enter a reason (optional).');
         if (reason !== null) act('close', { reason }, close);
       });
       const discord = external('https://discord.com/channels/' + guild.value + '/' + ticket.channelId, 'Open in Discord ↗');
+      discord.className = 'primary';
       const info = button('Context', () => {
         workspace.classList.toggle('show-context');
         dismiss.focus();
@@ -474,18 +728,46 @@ async function inbox() {
       }, 'context-toggle');
       dismiss.ariaLabel = 'Close context';
       const details = div('');
-      context.replaceChildren(div('row', el('h2', {}, 'Context'), dismiss), details);
+      const level = el('select', {}, ...priorities.map(name => new Option(name, name)));
+      level.onchange = async () => {
+        if (!await act('metadata', { priority: level.value }, level)) level.value = ticket.priority;
+      };
+      const tags = div('ticket-tags');
+      const entry = el('input', { placeholder: 'New or existing tag', maxLength: 32, required: true, ariaLabel: 'Tag name' });
+      entry.setAttribute('list', catalog.id);
+      const add = el('button', {}, 'Add');
+      const tagForm = el('form', { className: 'tag-form' }, entry, add);
+      tagForm.onsubmit = async e => {
+        e.preventDefault();
+        const tag = entry.value;
+        if (await act('metadata', { tag }, add) && entry.value === tag) entry.value = '';
+      };
+      context.replaceChildren(div('row', el('h2', {}, 'Context'), dismiss), label('Priority', level),
+        el('h3', {}, 'Tags'), tags, tagForm, details, can('archive') ? previousCases(ticket.openerId) : '');
       context.scrollTop = 0;
       context.onkeydown = e => { if (e.key === 'Escape') dismiss.click(); };
       updateHeader = t => {
+        const changed = JSON.stringify(ticket.unreadMentions) !== JSON.stringify(t.unreadMentions);
         ticket = t;
-        claim.textContent = t.claimed_by ? 'Unclaim' : 'Claim';
+        if (changed) feed.merge([...feed.items.values()].filter(item => item.kind === 'note'));
+        claim.textContent = t.claimed_by ? 'Unassign' : 'Claim';
+        assign.textContent = t.claimed_by ? 'Transfer' : 'Assign';
+        retry.hidden = !t.ownerSyncPending;
         title.replaceChildren(el('h2', {}, '#' + t.id + ' · ' + t.openerUsername),
           el('span', { className: 'pill' }, t.ticketTypeName));
+        if (!level.disabled) level.value = t.priority;
+        if (tags.dataset.names !== JSON.stringify(t.tags)) {
+          tags.dataset.names = JSON.stringify(t.tags);
+          tags.replaceChildren(...t.tags.map(tag => {
+            const remove = button(tag + ' ×', () => act('metadata', { tag, remove: true }, remove));
+            remove.ariaLabel = 'Remove tag ' + tag;
+            return remove;
+          }));
+        }
         details.replaceChildren(ticketContext(t, openerId));
       };
       updateHeader(ticket);
-      const head = div('row ticket-head', button('← Queue', reset, 'queue-back'), title, discord, claim, close, info);
+      const head = div('row ticket-head', button('← Queue', reset, 'queue-back'), title, discord, claim, assign, retry, close, info);
       const timeline = div('timeline');
       const jump = button('Jump to latest ↓', null, 'jump');
       const state = el('small', { className: 'connection' }, 'Connecting…');
@@ -525,11 +807,14 @@ async function inbox() {
         if (target) banner.append(el('span', {}, 'Replying to @' + target.authorName + ' — “' + target.preview + '”'),
           clear);
       }
+      const recipients = el('input', { hidden: true, value: previous?.recipients ?? '', maxLength: 110,
+        ariaLabel: 'Mention eligible staff', placeholder: 'Mention staff by Discord ID, comma-separated' });
       const toggle = segments(['Reply', 'Internal Note'], i => {
         drafts[mode] = input.value;
         mode = i;
         form.classList.toggle('private', !!mode);
         showTarget(target);
+        recipients.hidden = !mode;
         picker.hidden = !!mode || picker.length < 2;
         input.value = drafts[i];
         input.placeholder = i ? 'Staff only — not visible in Discord' : 'Reply in Discord…';
@@ -537,16 +822,18 @@ async function inbox() {
         grow();
         input.focus();
       });
-      const form = el('form', { className: 'composer' }, banner, div('row composer-top', toggle, picker), input,
+      const form = el('form', { className: 'composer' }, banner, div('row composer-top', toggle, picker), recipients, input,
         div('row composer-bottom', state, el('small', {}, 'Ctrl+Enter to send'), submit));
       pane.replaceChildren(head, div('feed', timeline, jump), form);
+      if (!previous && !workspace.querySelector('.ticket-list').offsetWidth) discord.focus();
       showTarget(target);
-      if (previous?.note) toggle.children[1].click();
-      grow();
+
       conversation = () => {
         drafts[mode] = input.value;
-        return { id: ticket.id, note: mode === 1, drafts, target };
+        return { id: ticket.id, note: mode === 1, drafts, target, recipients: recipients.value };
       };
+      if (previous?.note) toggle.children[1].click();
+      grow();
       const feed = conversationFeed(timeline, jump, path, item => {
         if (input.readOnly) return;
         if (mode) toggle.children[0].click();
@@ -557,7 +844,7 @@ async function inbox() {
           openerId = id;
           updateHeader(ticket);
         }
-      });
+      }, () => ticket.unreadMentions, (noteId, control) => act('read', { noteId }, control));
       input.onkeydown = e => {
         if (e.isComposing || input.readOnly) return;
         if (e.key === 'Escape' && !mode) {
@@ -573,6 +860,7 @@ async function inbox() {
         e.preventDefault();
         if (input.readOnly || !input.value.trim()) return;
         const payload = { content: input.value.trim() };
+        if (mode && recipients.value.trim()) payload.mentions = recipients.value.trim().split(/[,\s]+/);
         if (!mode && target) payload.replyToMessageId = target.id;
         act(mode ? 'notes' : 'reply', payload, form);
       };
@@ -581,7 +869,7 @@ async function inbox() {
           control.disabled = busy;
           return;
         }
-        input.readOnly = toggle.inert = banner.inert = picker.disabled = submit.disabled = busy;
+        recipients.readOnly = input.readOnly = toggle.inert = banner.inert = picker.disabled = submit.disabled = busy;
       }
       async function act(action, data, control) {
         setBusy(control, true);
@@ -589,6 +877,7 @@ async function inbox() {
           const result = await api(path + action, 'POST', data);
           if (control === form && source === stream) {
             input.value = '';
+            if (mode) recipients.value = '';
             if (!mode) showTarget();
             grow();
             rememberDashboard();
@@ -596,8 +885,13 @@ async function inbox() {
             feed.latest();
             input.focus();
           }
+          if (result.synced === false) notify('Owner saved. Retry the Discord update from the ticket header.', true);
           refresh();
-        } catch (error) { notify(error.message, true); }
+          return true;
+        } catch (error) {
+          notify(error.message, true);
+          if ('ownerVersion' in data) refresh();
+        }
         finally { setBusy(control, false); }
       }
       const source = stream = new EventSource('/api/guilds/' + guild.value + '/' + path + 'stream');
@@ -623,11 +917,15 @@ async function inbox() {
       for (const kind of ['note', 'message', 'note_update', 'message_update']) source.addEventListener(kind, e => {
         if (source !== stream) return;
         feed.merge([{ ...JSON.parse(e.data), kind }], true);
-        if (kind.startsWith('message')) refresh();
+        refresh();
+      });
+      source.addEventListener('metadata', () => {
+        if (source === stream) { refresh(); loadHistory(); }
       });
       source.addEventListener('status', e => {
         if (source !== stream) return;
         if (JSON.parse(e.data).status === 'closed') reset();
+        else loadHistory();
         refresh();
       });
     }
@@ -645,6 +943,10 @@ async function health() {
 }
 
 async function show(index = current, saved) {
+  if (guild.value && !viewAllowed(views[index])) {
+    index = views.findIndex(viewAllowed);
+    saved = undefined;
+  }
   snapshot = () => saved ?? {};
   editorSnapshot = undefined;
   stopInbox();
@@ -657,16 +959,23 @@ async function show(index = current, saved) {
   current = index;
   const version = ++revision;
   rememberDashboard();
-  if (!guild.value) return;
-  if (index !== 0) watchQueue(() => {});
+  if (!guild.value) { $('.ticket-nav').hidden = $('.config-nav').hidden = true; return; }
+  if (can('work') && index !== 0 && views[index][1] !== overview) watchQueue();
   const [title, render] = views[index];
-  [...$('nav').querySelectorAll('button')].forEach((item, i) => {
-    if (i === index) item.setAttribute('aria-current', 'page');
+  const config = [settings, ticketTypes, panel].includes(render);
+  const tickets = render !== forums && render !== statusMonitor;
+  $('.ticket-nav').hidden = !tickets;
+  $('.config-nav').hidden = !config;
+  for (const item of document.querySelectorAll('nav button')) {
+    item.hidden = item.dataset.group !== 'tickets' && !viewAllowed(views[item.dataset.view]);
+    const active = item.dataset.group === 'tickets' ? tickets
+      : item.dataset.group === 'config' ? config : Number(item.dataset.view) === index;
+    if (active) item.setAttribute('aria-current', 'page');
     else item.removeAttribute('aria-current');
-  });
+  }
   page.replaceChildren(el('h1', {}, title), el('p', {}, 'Loading…'));
   try {
-    const [options, content] = await Promise.all([api('resources'), render()]);
+    const [options, content] = await Promise.all([can('configure') ? api('resources') : null, render()]);
     if (version !== revision) return;
     resources = options;
     page.lastChild.remove();
@@ -682,7 +991,7 @@ async function show(index = current, saved) {
   } catch (error) {
     if (version !== revision) return;
     notify(error.message, true);
-    page.replaceChildren(el('p', {}, error.message), button('Retry', () => show()));
+    page.replaceChildren(el('p', {}, error.message), button('Retry', () => show(index, saved)));
   }
 }
 
@@ -723,6 +1032,7 @@ async function start() {
   servers.append(el('h1', {}, 'Select a server'), el('p', {}, 'Choose a Discord server to manage.'), grid,
     el('a', { className: 'invite', href: inviteUrl, target: '_blank', rel: 'noopener' }, '+ Invite Relay'));
   for (const g of guilds) {
+    permissions.set(g.id, g.capabilities);
     guild.add(new Option(g.name, g.id));
     const icon = g.icon
       ? el('img', { alt: '', src: 'https://cdn.discordapp.com/icons/' + g.id + '/' + g.icon + '.png?size=64' })
@@ -736,15 +1046,32 @@ async function start() {
     grid.append(card);
   }
   guild.onchange = () => show();
-  views.forEach(([title, , path], i) => {
-    const item = button(title, () => show(i));
-    if (i === 0) item.append(badge);
-    item.insertAdjacentHTML('afterbegin', `<svg width="18" height="18" viewBox="0 0 24 24" fill="none"
+  const ticketNav = el('nav', { className: 'ticket-nav', ariaLabel: 'Tickets', hidden: true });
+  const configNav = el('nav', { className: 'config-nav', ariaLabel: 'Configuration', hidden: true });
+  $('.tabs').after(ticketNav, configNav);
+  function tab(nav, render, label, group) {
+    const i = views.findIndex(view => view[1] === render);
+    const [title, , path] = views[i];
+    const item = button(label ?? title, () => { if (current !== i) show(i); });
+    item.dataset.view = i;
+    if (group) item.dataset.group = group;
+    if (nav === $('nav')) item.insertAdjacentHTML('afterbegin', `<svg width="18" height="18" viewBox="0 0 24 24" fill="none"
       stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"
       aria-hidden="true"><path d="${path}"/></svg>`);
     item.addEventListener('click', () => item.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
-    $('nav').append(item);
-  });
+    nav.append(item);
+    return item;
+  }
+  tab($('nav'), inbox, 'Tickets', 'tickets').append(badge);
+  tab($('nav'), forums);
+  tab($('nav'), statusMonitor);
+  tab(ticketNav, overview);
+  tab(ticketNav, inbox);
+  tab(ticketNav, transcripts);
+  tab(ticketNav, settings, 'Configuration', 'config');
+  tab(configNav, settings, 'Routing, automation & macros');
+  tab(configNav, ticketTypes, 'Ticket types & forms');
+  tab(configNav, panel, 'Panels');
   account = user.id;
   guild.value = saved?.guild ?? '';
   show(Math.max(0, views.findIndex(([title]) => title === saved?.view)), saved);
@@ -844,8 +1171,35 @@ const timers = [
   ['inactivity_close_hours', 'Auto-close (hours)'],
 ];
 
+function accessForm(grants) {
+  const role = staff('', undefined, 'Staff role');
+  const choices = { work: 'Inbox and ticket actions', archive: 'Archive and private history',
+    reporting: 'Overview and reports', deleted: 'Include confirmed deleted channels in Archive or reports' };
+  const node = form('Save access', async values => {
+    await api('access/' + values.staff_role_id, 'PUT',
+      Object.fromEntries(Object.keys(choices).map(key => [key, !!values[key]])));
+    return 'Dashboard access saved.';
+  });
+  const list = div('macros');
+  for (const grant of grants) {
+    const name = resources.staffRoles.find(item => item.id === grant.role_id)?.name ?? grant.role_id;
+    list.append(div('row', el('strong', {}, '@' + name),
+      el('small', {}, Object.keys(choices).filter(key => grant[key]).join(', ')),
+      removeButton('Revoke dashboard access for @' + name + '?', 'access/' + grant.role_id, 'Revoke')));
+  }
+  node.prepend(el('h2', {}, 'Delegated support access'),
+    el('small', {}, 'Each role applies only to its own tickets. Staff need channel visibility and message history. Configuration stays with server managers.'),
+    grants.length ? list : el('p', {}, 'No roles have dashboard access.'), role,
+    ...Object.entries(choices).map(([key, title]) => check(title, key, false)));
+  role.firstElementChild.addEventListener('change', () => {
+    const grant = grants.find(item => item.role_id === role.firstElementChild.value);
+    for (const key of Object.keys(choices)) node.elements.namedItem(key).checked = !!grant?.[key];
+  });
+  return node;
+}
+
 async function settings() {
-  const [data, macros] = await Promise.all([api('settings'), api('macros')]);
+  const [data, macros, grants] = await Promise.all([api('settings'), api('macros'), api('access')]);
   return saved => {
     const node = form('Save changes', async values => {
       await api('settings', 'PUT', {
@@ -918,7 +1272,7 @@ async function settings() {
       el('small', {}, macros.length + '/50 saved replies · Use /r in a ticket or insert a reply in Inbox.'));
     for (const m of macros) manager.append(div('row', el('code', {}, m.name),
       button('Edit', () => editMacro(m)), removeButton('Delete ' + m.name + '?', 'macros/' + m.id, 'Delete')));
-    page.append(div('routing', node, div('', summary, manager)));
+    page.append(div('routing', node, div('', summary, manager)), accessForm(grants));
     if (saved?.editor) {
       const item = saved.editor.id ? macros.find(row => row.id === saved.editor.id) : {};
       if (item) editMacro(item, saved.editor);
@@ -1147,13 +1501,13 @@ function withPreview(node, render) {
     div('author', 'Relay', el('b', {}, 'APP')), message));
 }
 
-function roleAppearance() {
+function panelAppearance(selfRoles) {
   const imageField = (title, name) => label(title, el('input', {
     name, type: 'url', maxLength: 2048, placeholder: 'https://…', pattern: 'https://.+',
   }));
   return el('fieldset', { className: 'stack' }, el('legend', {}, 'Appearance'),
-    div('role-fields', label('Accent color', el('input', { type: 'color', name: 'color', defaultValue: '#f5a524' })),
-      select('Buttons per row', 'buttons_per_row', ['5', '4', '3', '2', '1'], '5')),
+    div('role-fields', label('Accent color', el('input', { type: 'color', name: 'color', defaultValue: selfRoles ? '#f5a524' : '#111114' })),
+      ...(selfRoles ? [select('Buttons per row', 'buttons_per_row', ['5', '4', '3', '2', '1'], '5')] : [])),
     imageField('Thumbnail URL', 'thumbnail'), imageField('Banner URL', 'image'),
     label('Footer', el('input', { name: 'footer', maxLength: 2048 })));
 }
@@ -1179,7 +1533,7 @@ function roleButtonOptions(data, id) {
     emoji: Object.hasOwn(ticketShortcodes, emoji.toLowerCase()) ? ticketShortcodes[emoji.toLowerCase()] : emoji };
 }
 
-function previewRoleEmbed(embed, data) {
+function previewPanelEmbed(embed, data) {
   embed.style.borderLeftColor = data.get('color');
   for (const name of ['thumbnail', 'image']) {
     const src = data.get(name);
@@ -1207,8 +1561,8 @@ function publishForm(items, selfRoles, target = page) {
     if (!ids.length || ids.length > limit) throw new Error('Choose between 1 and ' + limit + ' options.');
     await api(selfRoles ? 'roles/publish' : 'panels/publish', 'POST', {
       channel_id: values.channel_id, title: values.title, description: values.description,
-      ...(selfRoles ? { role_ids: ids, color: values.color, footer: values.footer,
-        thumbnail: values.thumbnail, image: values.image, buttons_per_row: Number(values.buttons_per_row),
+      color: values.color, footer: values.footer, thumbnail: values.thumbnail, image: values.image,
+      ...(selfRoles ? { role_ids: ids, buttons_per_row: Number(values.buttons_per_row),
         buttons: Object.fromEntries(ids.map(id => [id, roleButtonOptions(data, id)])) } : { type_ids: ids.map(Number), layout: values.layout }),
     });
     return 'Panel published to Discord.';
@@ -1218,7 +1572,7 @@ function publishForm(items, selfRoles, target = page) {
   if (!selfRoles) destination.append(toggle('Layout', 'layout', [['buttons', 'Buttons'], ['select', 'Dropdown Select']], 'buttons'));
   node.prepend(destination, field('Panel Title', 'title', '', 256, true),
     field('Panel Description', 'description', '', 4096, !selfRoles),
-    ...(selfRoles ? [roleAppearance()] : []),
+    panelAppearance(selfRoles),
     el('fieldset', { className: 'stack' }, el('legend', {}, title + ' · up to ' + limit),
       ...items.map(item => selfRoles ? roleChoice(item) : check(item.name, 'choice', false, item.id))));
   target.append(el('p', {}, selfRoles ? 'Post buttons that let members add or remove roles. Requires Manage Roles.'
@@ -1227,9 +1581,9 @@ function publishForm(items, selfRoles, target = page) {
     const choices = items.filter(item => selected.includes(String(item.id)));
     message.replaceChildren(div('embed', el('strong', {}, data.get('title') || 'Panel title'),
       div('', data.get('description') || (selfRoles ? 'Select a role to add or remove it.' : 'Panel description'))));
+    previewPanelEmbed(message.firstElementChild, data);
+    message.classList.add('panel-preview');
     if (selfRoles) {
-      previewRoleEmbed(message.firstElementChild, data);
-      message.classList.add('role-preview');
       for (const choice of node.querySelectorAll('[name=choice]')) {
         choice.onchange();
         choice.disabled = !choice.checked && selected.length >= limit;
@@ -1251,72 +1605,204 @@ function publishForm(items, selfRoles, target = page) {
   }));
 }
 
-async function transcripts() {
-  const [tickets, types, stats] = await Promise.all([api('transcripts'), api('ticket-types'), api('analytics?days=30')]);
-  const names = new Map(types.map(type => [type.id, type.name]));
-  const typeName = id => names.get(id) ?? (id ? 'Type #' + id : 'Unspecified');
+async function overview() {
   return saved => {
     const time = seconds => seconds == null ? '—' : seconds < 60 ? Math.round(seconds) + 's'
       : seconds < 3600 ? Math.round(seconds / 60) + 'm' : (seconds / 3600).toFixed(1) + 'h';
-    const metric = (title, value) => div('card', el('small', {}, title), el('strong', {}, value));
-    const headings = ['Staff', 'Claimed', 'Closed', 'Avg response (est.)'];
-    const rows = stats.staffLeaderboard.map(row => el('tr', {},
-      ...[row.username, row.claimedCount, row.closedCount, time(row.avgResponseSeconds)].map((value, i) => {
-        const cell = el('td', {}, value);
-        cell.dataset.label = headings[i];
-        return cell;
-      })));
-    page.append(div('metrics', metric('Open Backlog', stats.openCount), metric('Closed (30d)', stats.closedInWindow),
-      metric('Avg First Response', time(stats.avgFirstResponseSeconds)), metric('SLA Breaches', stats.slaBreachCount)),
-      el('details', { className: 'card performance' }, el('summary', {}, 'Staff Performance · 30 days'),
-        el('p', {}, 'Claims use ticket creation dates. First responses are attributed to the claimant or, for unclaimed tickets, the closer.'),
-        rows.length ? el('table', {}, el('thead', {}, el('tr', {}, ...headings.map(h => el('th', {}, h)))),
-          el('tbody', {}, ...rows)) : el('small', {}, 'No staff activity in this period.')),
-      el('h2', {}, 'Transcripts'));
-    if (!tickets.length) {
-      page.append(div('card blank', 'No transcripts yet. Closed tickets with transcripts will appear here.'));
-      return;
+    const live = div('live-queues');
+    const report = div('report');
+    const range = el('select', { ariaLabel: 'Reporting period' },
+      ...[7, 30, 90].map(days => new Option('Last ' + days + ' days', days)));
+    range.value = saved?.days || '30';
+    snapshot = () => ({ days: range.value });
+    page.append(div('row overview-heading', el('h2', {}, 'Live queues'), el('small', {}, 'Updates every 15s')),
+      live, div('row overview-heading', el('h2', {}, 'Activity'), range), report);
+
+    async function drill(filters) {
+      await show(0, filters);
+      page.querySelector('.ticket-list input')?.focus();
     }
-    const search = el('input', { type: 'search', placeholder: 'Search IDs, types, or reasons…' });
-    const ids = [...new Set(tickets.map(ticket => ticket.ticket_type_id))];
-    const filter = select('Ticket type', 'filter', ids.map(id => ({ id: String(id), name: typeName(id) })), '', 'All types');
-    const picker = filter.querySelector('select');
-    const columns = ['ID', 'Type', 'Opener', 'Closer', 'Reason', 'Closed at', 'Transcript'];
-    const body = el('tbody');
-    const table = el('table', {}, el('thead', {}, el('tr', {},
-      ...columns.map(text => el('th', { scope: 'col' }, text)))), body);
-    const empty = el('p', {}, 'No matching tickets.');
-    function refresh() {
-      body.replaceChildren();
-      for (const ticket of tickets) {
-        const { id, ticket_type_id, opener_id, closed_by, close_reason, closed_at, url } = ticket;
-        if (picker.value && String(ticket_type_id) !== picker.value) continue;
-        const values = ['#' + id, typeName(ticket_type_id), opener_id, closed_by || '—',
-          close_reason || '—', new Date(closed_at * 1000).toLocaleString()];
-        const formatted = '#' + String(id).padStart(3, '0');
-        if (![...values, formatted].join(' ').toLowerCase().includes(search.value.trim().toLowerCase())) continue;
-        values[0] = formatted;
-        const link = /^\/t\/[a-f0-9]{32}$/.test(url)
-          ? el('a', { className: 'link', href: url, target: '_blank', rel: 'noopener' }, 'Open ↗')
-          : 'Unavailable';
-        const cells = [...values, link].map((value, i) => {
-          const cell = el('td', {}, [0].includes(i) ? el('code', {}, value)
-            : i === 1 ? el('span', { className: 'pill' }, value)
-            : i === 4 && !close_reason ? el('em', {}, 'No reason') : value);
-          cell.dataset.label = columns[i];
+    function renderLive({ counts, workload, longestWaitMs }) {
+      badge.textContent = counts.all;
+      const link = (key, title, value, filters) => {
+        const node = button('', () => drill(filters), 'card');
+        node.disabled = !can('work');
+        node.dataset.queue = key;
+        node.append(el('small', {}, title), el('strong', {}, value));
+        return node;
+      };
+      const focused = live.contains(document.activeElement) && document.activeElement.dataset.queue;
+      const owners = workload.map(row => {
+        const node = button(row.username, () => drill({ owner: row.userId }));
+        node.disabled = !can('work');
+        node.dataset.queue = row.userId;
+        node.append(el('code', {}, row.count));
+        return node;
+      });
+      live.replaceChildren(div('metrics', link('all', 'Open backlog', counts.all, {}),
+        link('unassigned', 'Unassigned', counts.unassigned, { owner: 'unassigned' }),
+        link('overdue', 'Overdue', counts.overdue, { response: 'overdue' }),
+        link('wait', 'Longest wait', time(longestWaitMs == null ? null : longestWaitMs / 1000),
+          { response: 'staff', choices: { sort: 'wait' } })),
+        div('row workload', el('strong', {}, 'Open by owner'), ...owners,
+          owners.length ? '' : el('small', {}, 'No assigned tickets.')));
+      if (focused) (live.querySelector('[data-queue="' + CSS.escape(focused) + '"]') ?? live.querySelector('button'))
+        .focus({ preventScroll: true });
+    }
+
+    function renderReport(stats) {
+      const metric = (title, value, detail) => div('card', el('small', {}, title), el('strong', {}, value),
+        el('small', {}, detail));
+      const headings = ['Staff', 'First replies', 'Avg first reply', 'Manual closes'];
+      const rows = stats.staffLeaderboard.filter(row => row.firstReplies || row.closedCount).map(row =>
+        el('tr', {}, ...[row.username, row.firstReplies, time(row.avgResponseSeconds) + ' (n=' + row.responseSamples + ')',
+          row.closedCount].map((value, i) => {
+          const cell = el('td', {}, value);
+          cell.dataset.label = headings[i];
           return cell;
-        });
-        body.append(el('tr', {}, ...cells));
-      }
-      empty.hidden = !!body.childElementCount;
-      table.hidden = !empty.hidden;
+        })));
+      const { staff, opener, automated, unknown } = stats.closures;
+      report.replaceChildren(div('metrics',
+        metric('Opened', stats.openedInWindow, 'Closed · ' + stats.closedInWindow),
+        metric('Avg first reply', time(stats.avgFirstResponseSeconds), stats.responseSamples + ' measured'),
+        metric('Avg resolution', time(stats.avgResolutionSeconds), stats.resolutionSamples + ' measured'),
+        metric('SLA misses', stats.slaBreachCount, stats.slaSamples + ' assessed')),
+        div('card performance', el('h2', {}, 'Staff activity'),
+          el('p', {}, 'First replies and SLA misses use the opening date. Closures and resolution times use the closing date.'),
+          div('closure-totals', 'Closures · ' + staff + ' by staff · ' + opener + ' by openers · ' +
+            automated + ' automated · ' + unknown + ' unknown'),
+          rows.length ? el('table', {}, el('thead', {}, el('tr', {}, ...headings.map(h => el('th', {}, h)))),
+            el('tbody', {}, ...rows)) : el('small', {}, 'No staff activity in this period.'),
+          el('p', {}, 'Unknown first responder · ' + stats.unknownResponders + '  /  Unknown SLA target · ' + stats.unknownTargets)));
     }
-    search.value = saved?.search ?? '';
-    if (ids.some(id => String(id) === saved?.type)) picker.value = saved.type;
-    snapshot = () => ({ search: search.value, type: picker.value });
-    search.oninput = picker.onchange = refresh;
-    page.append(el('p', {}, 'Up to 100 recent closed tickets.'), div('grid filters', label('Search', search), filter), table, empty);
-    refresh();
+
+    let sequence = 0, timer;
+    async function refresh(full) {
+      clearTimeout(timer);
+      const id = ++sequence;
+      if (full) report.replaceChildren('Loading activity…');
+      try {
+        const stats = await api(full ? 'analytics?days=' + range.value : 'analytics?live=1');
+        if (sequence !== id || !live.isConnected) return;
+        renderLive(stats);
+        if (full) renderReport(stats);
+      } catch (error) {
+        if (sequence !== id || !live.isConnected) return;
+        live.replaceChildren(error.message, button('Retry', () => refresh(true)));
+        sequence++;
+        if (full) report.replaceChildren('Activity unavailable.');
+        return;
+      } finally {
+        if (sequence === id && live.isConnected) timer = setTimeout(() => refresh(false), 15000);
+      }
+    }
+    live.append('Loading queues…');
+    range.onchange = () => refresh(true);
+    stopInbox = () => { sequence++; clearTimeout(timer); };
+    refresh(true);
+  };
+}
+
+function caseCard(ticket) {
+  const date = seconds => seconds == null ? 'Unknown date' : new Date(seconds * 1000).toLocaleString();
+  const notes = div('case-notes');
+  const history = el('details', {}, el('summary', {}, 'Private notes and handovers'), notes);
+  history.ontoggle = async () => {
+    if (!history.open || notes.hasChildNodes()) return;
+    notes.append('Loading…');
+    try {
+      const items = await api('tickets/closed/' + ticket.id + '/history');
+      notes.replaceChildren(...items.map(item => div('case-entry',
+        el('small', {}, item.author + ' · ' + item.created_at + ' UTC'), div('', item.content))));
+      if (!items.length) notes.append('No private history.');
+    } catch (error) {
+      notes.replaceChildren(error.message, button('Retry', () => {
+        notes.replaceChildren();
+        history.ontoggle();
+      }));
+    }
+  };
+  return el('article', { className: 'case-card' },
+    el('strong', {}, '#' + ticket.id + ' · ' + (ticket.type_name || 'Deleted or unspecified type')),
+    el('small', {}, 'Opened ' + date(ticket.created_at) + ' by ' + ticket.opener_id),
+    el('small', {}, 'Owner · ' + (ticket.claimed_by || 'Unassigned')),
+    div('', 'Closed ' + date(ticket.closed_at) + ' by ' + (ticket.closed_by || 'unknown user')),
+    div('', 'Reason · ' + (ticket.close_reason || 'No reason recorded')),
+    ...(ticket.snippet ? [div('case-snippet', ticket.snippet.replaceAll('&lt;', '<').replaceAll('&gt;', '>')
+      .replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&amp;', '&'))] : []),
+    ticket.url ? el('a', { className: 'link', href: ticket.url, target: '_blank', rel: 'noopener' }, 'Open transcript ↗')
+      : el('small', {}, ticket.unavailable), history);
+}
+
+function caseList() {
+  const list = div('case-list');
+  const status = el('span', { role: 'status', tabIndex: -1 });
+  const previous = button('Previous', () => load(filters, currentPage - 1, true));
+  const next = button('Next', () => load(filters, currentPage + 1, true));
+  const nav = div('row case-pages', previous, next);
+  let filters, currentPage, version = 0;
+  async function load(query, number = 1, focus = false) {
+    const requestId = ++version;
+    filters = query;
+    currentPage = number;
+    nav.hidden = true;
+    list.replaceChildren();
+    status.textContent = 'Loading cases…';
+    if (focus) status.focus();
+    try {
+      const result = await api('tickets/closed?' + new URLSearchParams({ ...query, page: number }));
+      if (requestId !== version) return;
+      status.textContent = result.tickets.length ? 'Page ' + number : 'No closed tickets found.';
+      if (result.coverage) {
+        const { indexed, pending, skipped } = result.coverage;
+        status.append(el('small', {}, ' · Transcript search · ' + indexed + ' indexed · ' + pending + ' pending · ' + skipped + ' skipped'));
+      }
+      list.replaceChildren(...result.tickets.map(caseCard));
+      previous.disabled = number === 1;
+      next.disabled = !result.hasNext;
+      nav.hidden = previous.disabled && next.disabled;
+    } catch (error) {
+      if (requestId !== version) return;
+      status.replaceChildren(error.message, button('Retry', () => load(query, number, true)));
+    }
+  }
+  return { node: div('case-results', status, list, nav), load, state: () => ({ filters, number: currentPage }) };
+}
+
+function previousCases(opener) {
+  const cases = caseList();
+  const section = el('details', { className: 'previous-cases' }, el('summary', {}, 'Previous cases'), cases.node);
+  section.ontoggle = () => {
+    if (!section.open) return;
+    section.ontoggle = null;
+    cases.load({ opener });
+  };
+  return section;
+}
+
+async function transcripts() {
+  const types = can('configure') ? await api('ticket-types') : null;
+  return saved => {
+    const cases = caseList();
+    const filters = saved?.filters ?? { search: saved?.search || '', type: saved?.type || '' };
+    const input = (title, name, type = 'text') => label(title, el('input', { type, name, value: filters[name] || '' }));
+    const form = el('form', { className: 'archive-filters' },
+      label('Transcript phrase', el('input', { type: 'search', name: 'phrase', maxLength: 200, value: filters.phrase || '' })),
+      input('Ticket or opener ID', 'search', 'search'),
+      input('Closed from (UTC)', 'from', 'date'), input('Through (UTC)', 'to', 'date'),
+      !types ? input('Ticket type ID', 'type') : select('Ticket type', 'type', [...types, { id: 'missing', name: 'Deleted or unspecified' }], filters.type, 'All types'),
+      input('Owner ID', 'owner'), input('Closer ID', 'closer'), input('Exact tag', 'tag'),
+      div('row', el('button', { className: 'primary' }, 'Search'), button('Clear', () => {
+        for (const control of form.elements) if (control.name) control.value = '';
+        form.requestSubmit();
+      })));
+    form.onsubmit = event => {
+      event.preventDefault();
+      cases.load(Object.fromEntries(new FormData(form)));
+    };
+    snapshot = cases.state;
+    page.append(form, cases.node);
+    cases.load(filters, saved?.number);
   };
 }
 

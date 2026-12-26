@@ -3,7 +3,7 @@ import {
   PermissionFlagsBits, SlashCommandBuilder,
 } from "discord.js";
 import { handleTicket } from "../interactions/tickets.js";
-import { publishPanel } from "../services/panels.js";
+import { PanelAppearanceError, publishPanel } from "../services/panels.js";
 import type { Command } from "./index.js";
 
 export const ticket: Command = {
@@ -12,7 +12,11 @@ export const ticket: Command = {
       .addStringOption(o => o.setName("layout").setDescription("Panel layout")
         .addChoices({ name: "Buttons", value: "buttons" }, { name: "Dropdown", value: "select" }))
       .addStringOption(o => o.setName("title").setDescription("Panel title").setMaxLength(256))
-      .addStringOption(o => o.setName("description").setDescription("Panel description").setMaxLength(4096)))
+      .addStringOption(o => o.setName("description").setDescription("Panel description").setMaxLength(4096))
+      .addStringOption(o => o.setName("color").setDescription("Accent color, e.g. #f5a524").setMaxLength(7))
+      .addStringOption(o => o.setName("footer").setDescription("Footer text").setMaxLength(2048))
+      .addStringOption(o => o.setName("thumbnail").setDescription("HTTPS thumbnail URL").setMaxLength(2048))
+      .addStringOption(o => o.setName("banner").setDescription("HTTPS banner URL").setMaxLength(2048)))
     .addSubcommand(sub => sub.setName("add").setDescription("Invite someone to this ticket")
       .addUserOption(o => o.setName("user").setDescription("Member to invite").setRequired(true)))
     .addSubcommand(sub => sub.setName("remove").setDescription("Remove someone from this ticket")
@@ -36,13 +40,25 @@ export const ticket: Command = {
       await i.editReply("A panel supports at most 25 ticket types.");
       return;
     }
-    await publishPanel({
-      guild: i.guild, channelId: i.channelId,
-      title: i.options.getString("title")?.trim() || "Support desk",
-      description: i.options.getString("description")?.trim() || "Open a private ticket to speak with our team.",
-      layout: i.options.getString("layout") === "select" ? "select" : "buttons",
-      typeIds: types.map(type => type.id),
-    }, store);
+    try {
+      await publishPanel({
+        guild: i.guild, channelId: i.channelId,
+        title: i.options.getString("title")?.trim() || "Support desk",
+        description: i.options.getString("description")?.trim() || "Open a private ticket to speak with our team.",
+        layout: i.options.getString("layout") === "select" ? "select" : "buttons",
+        appearance: {
+          color: i.options.getString("color")?.trim() || undefined,
+          footer: i.options.getString("footer")?.trim() || undefined,
+          thumbnail: i.options.getString("thumbnail")?.trim() || undefined,
+          image: i.options.getString("banner")?.trim() || undefined,
+        },
+        typeIds: types.map(type => type.id),
+      }, store);
+    } catch (error) {
+      if (!(error instanceof PanelAppearanceError)) throw error;
+      await i.editReply(error.message);
+      return;
+    }
     await i.editReply("Panel posted.");
   },
 };

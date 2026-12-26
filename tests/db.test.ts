@@ -1,3 +1,5 @@
+import { indexTranscript } from "../src/services/transcriptSearch.js";
+import { closedCases } from "../src/db/archive.js";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { migrate, openDatabase } from "../src/db/index.js";
@@ -17,11 +19,11 @@ afterEach(() => db.close());
 
 it("creates all application tables and enables foreign keys", () => {
   const tables = db.prepare(
-    "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    "SELECT name FROM pragma_table_list WHERE type IN ('table','virtual') AND name NOT LIKE 'sqlite_%' ORDER BY name",
   ).pluck().all();
   expect(tables).toEqual([
-    "forum_resolution_links", "forum_rules", "forum_triggered_posts", "guild_settings", "migrated_status_guilds", "monitor_checks",
-    "monitors", "self_role_changes", "self_role_panels", "self_role_settings", "status_monitors", "ticket_macros", "ticket_notes", "ticket_panels", "ticket_types", "tickets", "web_sessions",
+    "dashboard_grants", "forum_resolution_links", "forum_rules", "forum_triggered_posts", "guild_settings", "migrated_status_guilds", "monitor_checks",
+    "monitors", "self_role_changes", "self_role_panels", "self_role_settings", "status_monitors", "ticket_macros", "ticket_mentions", "ticket_metadata_events", "ticket_notes", "ticket_ownership_events", "ticket_panels", "ticket_tag_links", "ticket_tags", "ticket_types", "tickets", "transcript_index", "transcript_search", "web_sessions",
   ]);
   expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
 });
@@ -57,7 +59,7 @@ it("creates, claims and closes a ticket while preserving its history", () => {
   expect(tickets.close("channel")).toBe(false);
   expect(tickets.findOpen("guild", "user")).toBeUndefined();
   expect(tickets.get("channel")).toEqual({
-    ...ticket, claimed_by: "staff", status: "closed", closed_at: expect.any(Number),
+    ...ticket, claimed_by: "staff", owner_version: 1, owner_sync_pending: 1, status: "closed", closed_at: expect.any(Number),
   });
 });
 
@@ -104,10 +106,11 @@ it("upgrades V1 twice without losing settings, ticket history or monitors", () =
     staff_role_id: "staff", dm_transcript_to_opener: 0, ...slaDefaults,
   });
   expect(repos.tickets.get("channel")).toEqual({
+    channel_deleted: 0, type_removed: 0,
     id: 9, guild_id: "g", channel_id: "channel", opener_id: "user", claimed_by: "staff",
-    status: "closed", created_at: 10, closed_at: 20, ticket_type_id: null, transcript_token: null,
+    owner_version: 0, owner_sync_pending: 0, priority: "Normal", status: "closed", created_at: 10, closed_at: 20, ticket_type_id: null, transcript_token: null,
     close_reason: null, closed_by: null, form_answers_json: "[]",
-    first_response_at: null, last_message_at: null, last_opener_message_at: null,
+    first_responder_id: null, sla_target_minutes: null, first_response_at: null, last_message_at: null, last_opener_message_at: null,
     last_staff_message_at: null, sla_alerted_at: null, inactivity_warned_at: null, channel_delete_at: null,
   });
   expect(repos.monitors.get("g")).toMatchObject({ server_address: "example.org", last_payload_hash: "hash" });
@@ -174,4 +177,82 @@ it("rejects expired sessions before cleanup and retains active sessions", () => 
   expect(webSessions.get("active", 150)?.expires_at).toBe(200);
   expect(webSessions.remove("active")).toBe(true);
   expect(webSessions.get("active", 150)).toBeUndefined();
+});
+
+it("commits private ownership history and handovers once, even after an owner changes back", () => {
+  const { tickets, ticketNotes } = repos;
+  const initial = tickets.create("g", "c", "user");
+  const actor = { id: "manager", tag: "Alex" };
+  expect(tickets.changeOwner({ ...initial, guild_id: "other" }, actor, "a")).toBeUndefined();
+  tickets.changeOwner(initial, actor, "a");
+  const first = tickets.get("c")!;
+  tickets.changeOwner(first, actor, "b", "Private handover");
+  tickets.changeOwner(tickets.get("c")!, actor, "a");
+  expect(tickets.changeOwner(first, actor, "c", "Stale")).toBeUndefined();
+  migrate(db);
+  migrate(db);
+  expect(ticketNotes.list("g", initial.id)).toMatchObject([{ author_id: "manager", content: "Private handover" }]);
+  expect(db.prepare("SELECT * FROM ticket_ownership_events ORDER BY version").all()).toMatchObject([
+    { previous_owner: null, new_owner: "a" },
+    { previous_owner: "a", new_owner: "b", actor_id: "manager", created_at: expect.any(String) },
+    { previous_owner: "b", new_owner: "a" },
+  ]);
+});
+
+it("preserves priority, tag links and mention receipts across repeated upgrades", () => {
+  const ticket = repos.tickets.create("g", "c", "u");
+  db.prepare("UPDATE tickets SET priority=? WHERE guild_id=? AND id=?").run("High", "g", ticket.id);
+  db.prepare("INSERT INTO ticket_tags VALUES (?,?,?)").run("g", "bug", "Bug");
+  db.prepare("INSERT INTO ticket_tag_links VALUES (?,?,?)").run("g", ticket.id, "bug");
+  repos.ticketNotes.add({ guild_id: "g", ticket_id: ticket.id, author_id: "a", author_name: "Alex",
+    content: "private" }, ["b"]);
+  db.prepare("UPDATE ticket_mentions SET read_at=CURRENT_TIMESTAMP WHERE guild_id=?").run("g");
+  migrate(db);
+  migrate(db);
+  expect(repos.tickets.get("c")?.priority).toBe("High");
+  expect(db.prepare("SELECT key FROM ticket_tag_links").pluck().all()).toEqual(["bug"]);
+  expect(db.prepare("SELECT read_at FROM ticket_mentions").pluck().get()).toBeTruthy();
+});
+
+it("keeps closed cases ordered and searchable across repeated upgrades and type deletion", () => {
+  db.exec("INSERT INTO ticket_types (guild_id,name,slug) VALUES ('1','Billing','billing')");
+  const insert = db.prepare(`INSERT INTO tickets (guild_id,channel_id,opener_id,status,closed_at,ticket_type_id,claimed_by,closed_by)
+    VALUES ('1',?,'77','closed',100,1,'41','42')`);
+  for (let i = 1; i <= 21; i++) insert.run(String(i));
+  db.exec("INSERT INTO ticket_tags VALUES ('1','billing','Billing'); INSERT INTO ticket_tag_links VALUES ('1',21,'billing')");
+  migrate(db);
+  migrate(db);
+  const first = closedCases(db, "1", { page: 1 });
+  expect(first.hasNext).toBe(true);
+  expect(first.tickets).toHaveLength(20);
+  expect(closedCases(db, "1", { page: 2 }).tickets.map(t => t.id)).toEqual([1]);
+  const filters = { page: 1, search: "77", owner: "41", closer: "42", type: "1", tag: "Billing", from: 100, until: 101 };
+  expect(closedCases(db, "1", filters).tickets).toMatchObject([{ id: 21, type_name: "Billing" }]);
+  for (const change of [{ from: 101 }, { until: 100 }, { owner: "42" }, { closer: "41" }, { type: "missing" }])
+    expect(closedCases(db, "1", { ...filters, ...change }).tickets).toEqual([]);
+  db.exec("DELETE FROM ticket_types");
+  expect(closedCases(db, "1", { page: 1, type: "missing", search: "21" }).tickets)
+    .toMatchObject([{ id: 21, type_name: null }]);
+});
+
+it("paginates literal transcript phrases within guild and clears replaced or removed archives", () => {
+  const insert = db.prepare(`INSERT INTO tickets(guild_id,channel_id,opener_id,status,closed_at,transcript_token)
+    VALUES(?,?,?,'closed',100,?)`);
+  for (let id = 1; id <= 22; id++) {
+    const token = id.toString(16).padStart(32, "0");
+    insert.run(id === 22 ? "other" : "g", String(id), String(id), token);
+    indexTranscript(db, id, token, ["reset your password " + token]);
+  }
+  migrate(db);
+  migrate(db);
+  const phrase = "Reset your password";
+  const first = closedCases(db, "g", { phrase, page: 1 });
+  expect(first.tickets).toHaveLength(20);
+  expect(first.tickets[0]).toMatchObject({ id: 21, snippet: "reset your password  " });
+  expect(first.hasNext).toBe(true);
+  expect(closedCases(db, "g", { phrase, page: 2 })).toMatchObject({ tickets: [{ id: 1 }], hasNext: false });
+  expect(closedCases(db, "g", { phrase: 'reset" OR "password', page: 1 }).tickets).toEqual([]);
+  expect(closedCases(db, "g", { phrase, search: "5", page: 1 }).tickets).toHaveLength(1);
+  db.exec("UPDATE tickets SET transcript_token=NULL WHERE id=1; DELETE FROM tickets WHERE id=2; UPDATE tickets SET transcript_token='new' WHERE id=3");
+  expect(db.prepare("SELECT count(*) FROM transcript_search WHERE rowid<=3").pluck().get()).toBe(0);
 });

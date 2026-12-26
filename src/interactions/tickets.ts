@@ -1,5 +1,6 @@
+import { indexTranscript } from "../services/transcriptSearch.js";
 import { selfRoleRepository } from "../db/selfRoles.js";
-import { publish } from "../services/inboxBus.js";
+import { noteItem, publish } from "../services/inboxBus.js";
 import { setTimeout as delay } from "node:timers/promises";
 import type Database from "better-sqlite3";
 import {
@@ -68,9 +69,9 @@ export function createTicketStore(db: Database.Database, options: { dataDir: str
   db.exec("CREATE TEMP TABLE IF NOT EXISTS ticket_operations (key TEXT PRIMARY KEY)");
   const acquire = db.prepare("INSERT OR IGNORE INTO ticket_operations (key) VALUES (?)");
   const release = db.prepare("DELETE FROM ticket_operations WHERE key = ?");
-  const insert = db.prepare<[string, string, string, number, string], Ticket>(`
-    INSERT INTO tickets (guild_id, channel_id, opener_id, ticket_type_id, form_answers_json)
-    VALUES (?, ?, ?, ?, ?) RETURNING *
+  const insert = db.prepare<[string, string, string, number, string, string], Ticket>(`
+    INSERT INTO tickets (guild_id, channel_id, opener_id, ticket_type_id, form_answers_json, sla_target_minutes)
+    VALUES (?, ?, ?, ?, ?, COALESCE((SELECT sla_alert_minutes FROM guild_settings WHERE guild_id=?),0)) RETURNING *
   `);
   const latest = db.prepare<[string, string], Pick<Ticket, "created_at" | "channel_id" | "status">>(`
     SELECT created_at, channel_id, status FROM tickets
@@ -97,7 +98,9 @@ export function createTicketStore(db: Database.Database, options: { dataDir: str
     },
     discardFailed: (channel: string) => discardFailed.run(channel),
     open: (guild: string, channel: string, opener: string, type: number, answers: FormAnswer[]) =>
-      insert.get(guild, channel, opener, type, JSON.stringify(answers))!,
+      insert.get(guild, channel, opener, type, JSON.stringify(answers), guild)!,
+    indexTranscript: (id: number, token: string, messages: TranscriptMessage[]) =>
+      indexTranscript(db, id, token, messages.map(message => message.content)),
     archive: (channel: string, token: string, closer: string, reason: string) =>
       archive.run(token, closer, reason, channel).changes === 1,
     async run(i: Interaction | null, key: string, operation: () => Promise<void>) {
@@ -194,23 +197,50 @@ async function history(channel: TextChannel) {
   return messages.reverse();
 }
 
-export function claimTicket(store: TicketStore, ticket: Ticket, userId: string) {
-  if (ticket.claimed_by === userId) return true;
-  if (!store.tickets.claim(ticket.channel_id, userId)) return false;
-  publish(ticket, { kind: "status", status: "open", claimed_by: userId });
-  return true;
-}
-
-export async function showClaim(ticket: Ticket, tag: string, controls: () => Promise<Message | undefined>) {
-  // The claim is already committed. A removed welcome post must not turn it into a failed action.
-  try {
-    const message = await controls();
-    if (!message?.embeds[0]) return;
-    const embed = EmbedBuilder.from(message.embeds[0]).setFooter({ text: clip(`Claimed by ${tag}`, claimFooterLimit) });
-    await message.edit({ embeds: [embed] });
-  } catch {
-    console.warn(`Could not update the Discord controls for claimed ticket #${ticket.id}.`);
+// Called inside the same channel lock as close, including Discord display updates.
+export async function updateOwnership(store: TicketStore, ticket: Ticket, guild: Guild, channel: TextChannel,
+  actor: { id: string; tag: string }, owner: string | null, summary?: string | null, controls?: Message, mentions: string[] = []) {
+  let tag = owner;
+  let version = ticket.owner_version;
+  if (owner !== ticket.claimed_by) {
+    if (owner) {
+      const member = await guild.members.fetch({ user: owner, force: true }).catch(() => null);
+      const type = ticket.ticket_type_id ? store.ticketTypes.get(guild.id, ticket.ticket_type_id) : undefined;
+      const role = type?.staff_role_id ?? store.settings.get(guild.id)?.staff_role_id;
+      if (!member || member.id !== owner || member.user?.bot ||
+          !(member.permissions.has(PermissionFlagsBits.ManageGuild) ||
+            member.permissions.has(PermissionFlagsBits.Administrator) ||
+            (role && role !== guild.id && member.roles.cache.has(role))) ||
+          !channel.permissionsFor(member)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.ReadMessageHistory])) {
+        return { error: "Choose a server staff member with access to this ticket.", status: 400 } as const;
+      }
+      tag = member.user?.tag ?? owner;
+    }
+    const change = store.tickets.changeOwner(ticket, actor, owner, summary, mentions);
+    if (!change) return { error: "Ticket ownership changed. Refresh and try again.", status: 409 } as const;
+    version = change.version;
+    if (change.note) publish(ticket, noteItem(change.note, mentions));
+  } else if (owner) {
+    tag = guild.members.cache.get(owner)?.user.tag ?? owner;
   }
+
+  let synced = false;
+  try {
+    const message = controls ?? (await channel.messages.fetch({ after: "0", limit: 10 })).find(m =>
+      m.author.id === guild.client.user.id && m.embeds[0]?.title?.startsWith(`#${ticket.id} · `));
+    if (message?.embeds[0]) {
+      const embed = EmbedBuilder.from(message.embeds[0])
+        .setFooter(tag ? { text: clip(`Claimed by ${tag}`, claimFooterLimit) } : null);
+      await message.edit({ embeds: [embed] });
+      store.tickets.ownerSynced(ticket, version);
+      synced = true;
+    }
+  } catch {
+    console.warn(`Could not update the Discord controls for ticket #${ticket.id}.`);
+  }
+  publish(ticket, { kind: "status", status: "open", claimed_by: owner });
+  return { ok: true, synced } as const;
 }
 
 // Archiving and marking the channel for deletion are one SQLite update. A
@@ -280,6 +310,11 @@ export async function closeTicket(i: Pick<Interaction, "guild" | "client"> & { u
     if (!stillDue()) return;
     archived = store.archive(channel.id, token, i.user.id, reason);
     if (!archived) return;
+    try {
+      store.indexTranscript(ticket.id, token, messages);
+    } catch {
+      console.warn(`Could not index ticket #${ticket.id}. Background indexing will retry.`);
+    }
     publish(ticket, { kind: "status", status: "closed", claimed_by: ticket.claimed_by });
     if (dm) await i.client.users.send(ticket.opener_id, payload).catch(() => {});
   } finally {
@@ -380,7 +415,9 @@ export async function handleTicket(
   const isStaff = i.memberPermissions.has(PermissionFlagsBits.Administrator)
     || (!!staff && staff !== i.guildId && i.member.roles.cache.has(staff));
   const opener = i.user.id === ticket.opener_id;
-  if (!isStaff && !opener) return reject("Only the ticket opener or staff can manage this ticket.");
+  const canClaim = i.isButton() && i.customId === "ticket:claim" &&
+    (isStaff || i.memberPermissions.has(PermissionFlagsBits.ManageGuild));
+  if (!canClaim && !isStaff && !opener) return reject("Only the ticket opener or staff can manage this ticket.");
   const closing = i.isButton() ? i.customId === "ticket:close" || i.customId === "ticket:close_confirm"
     : i.isModalSubmit() ? i.customId === `ticket:close_modal:${ticket.id}`
     : i.isChatInputCommand() && i.options.getSubcommand() === "close";
@@ -393,25 +430,31 @@ export async function handleTicket(
   }
   await i.deferReply(ephemeral);
   await store.run(i, channel.id, async () => {
-    if (store.tickets.get(channel.id)?.status !== "open") {
+    const current = store.tickets.get(channel.id);
+    if (current?.status !== "open") {
       await i.editReply("This ticket is already closed.");
       return;
     }
     if (i.isButton() && i.customId === "ticket:claim") {
-      if (!isStaff) {
+      if (!canClaim) {
         await i.editReply("Only staff can claim tickets.");
         return;
       }
-      if (!claimTicket(store, ticket, i.user.id)) {
+      if (current.owner_version !== ticket.owner_version) {
+        await i.editReply("Ticket ownership changed. Check the current owner and try again.");
+        return;
+      }
+      if (ticket.claimed_by && ticket.claimed_by !== i.user.id) {
         await i.editReply("Another staff member already claimed this ticket.");
         return;
       }
-      await showClaim(ticket, i.user.tag, async () => i.message);
-      await i.editReply("Ticket claimed.");
+      const result = await updateOwnership(store, ticket, i.guild, channel, i.user, i.user.id, null, i.message);
+      await i.editReply(result.error ?? (result.synced ? "Ticket claimed." :
+        "Ticket claimed. Click Claim again to retry updating Discord."));
     } else if (closing) {
       const reason = i.isModalSubmit() ? i.fields.getTextInputValue("reason")
         : i.isChatInputCommand() ? i.options.getString("reason") : null;
-      await closeTicket(i, store, ticket, channel, log, type?.name || "General Support",
+      await closeTicket(i, store, current, channel, log, type?.name || "General Support",
         clip(reason?.trim() || "No reason provided", 1024), settings.dm_transcript_to_opener === 1);
     } else if (i.isChatInputCommand()) {
       const user = i.options.getUser("user", true);

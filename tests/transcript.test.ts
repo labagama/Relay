@@ -1,7 +1,9 @@
+import { openDatabase } from "../src/db/index.js";
+import { backfillBatch, searchCoverage } from "../src/services/transcriptSearch.js";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { buildTranscript, saveTranscript, withStaffNotes } from "../src/services/transcript.js";
+import { archivedBodies, buildTranscript, saveTranscript, withStaffNotes } from "../src/services/transcript.js";
 
 const ticket = { id: 8, channel: "help", opener: "Alex", closedBy: "Jo", reason: "Resolved" };
 const message = { author: "Alex", timestamp: 1000, content: "First message" };
@@ -76,4 +78,44 @@ it("interleaves private notes by timestamp and keeps the separate notes section"
   expect(conversation.match(/Private staff note/g)).toHaveLength(3);
   expect(conversation).toMatch(/Before.*First message.*00:00:01.200Z.*Between.*Last message.*After/s);
   for (const text of ["Before", "Between", "After"]) expect(footer).toContain(text);
+});
+
+it("extracts only recognizable public message bodies and rejects ambiguous archives", () => {
+  const content = '<script>alert("hello")</script> &lt; &#39;';
+  const html = buildTranscript({ ...ticket, answers: [{ label: "question", answer: "intake" }] },
+    [{ ...message, content, nickname: "Al", avatar: "https://example.org/a",
+      attachments: [{ name: "private-name", url: "https://example.org/a" }] }, message]);
+  expect(archivedBodies(html, 8)).toEqual([content, message.content]);
+  expect(archivedBodies(html, 7)).toBeNull();
+  expect(archivedBodies(buildTranscript(ticket, []), 8)).toEqual([]);
+  expect(archivedBodies(withStaffNotes(html, [{ ...message, content: "confidential" }]), 8)).toBeNull();
+  expect(archivedBodies(html.replace("First message", "<b>ambiguous</b>"), 8)).toBeNull();
+  expect(archivedBodies(html.replace("2 messages", "3 messages"), 8)).toBeNull();
+});
+
+it("resumes a partial batch after reopening SQLite and prunes deleted files", async () => {
+  const dir = await mkdtemp(".transcript-test-");
+  let db = openDatabase(dir);
+  try {
+    const tokens = [];
+    for (const id of [1, 2]) {
+      const token = await saveTranscript(dir, buildTranscript({ ...ticket, id }, [message]));
+      tokens.push(token);
+      db.prepare(`INSERT INTO tickets(guild_id,channel_id,opener_id,status,transcript_token)
+        VALUES('g',?,'opener','closed',?)`).run(String(id), token);
+    }
+    expect(await backfillBatch(db, dir, 1)).toBe(1);
+    db.close();
+    db = openDatabase(dir);
+    expect(await backfillBatch(db, dir)).toBe(1);
+    expect(searchCoverage(db, "g")).toEqual({ indexed: 2, skipped: 0, pending: 0 });
+    expect(db.prepare("SELECT rowid FROM transcript_search ORDER BY rowid").pluck().all()).toEqual([1, 2]);
+    await rm(join(dir, "transcripts", tokens[0] + ".html"));
+    db.exec("UPDATE transcript_index SET checked_at=0");
+    await backfillBatch(db, dir);
+    expect(db.prepare("SELECT rowid FROM transcript_search").pluck().all()).toEqual([2]);
+  } finally {
+    if (db.open) db.close();
+    await rm(dir, { recursive: true, force: true });
+  }
 });

@@ -49,9 +49,9 @@ export function messageItem(message: Message, opener: string, batch?: ReadonlyMa
   };
 }
 
-export function noteItem(note: TicketNote) {
+export function noteItem(note: TicketNote, mentions: string[] = []) {
   const timestamp = Date.parse(note.created_at.replace(" ", "T") + "Z");
-  return { kind: "note" as const, id: note.id, author: note.author_name, content: note.content,
+  return { kind: "note" as const, mentions, id: note.id, author: note.author_name, content: note.content,
     authorId: note.author_id, authorName: note.author_name, canEdit: true, timestamp,
     createdAt: new Date(timestamp).toISOString(), editedAt: note.updated_at };
 }
@@ -59,6 +59,7 @@ export function noteItem(note: TicketNote) {
 type Update<T extends { kind: string }> = Omit<T, "kind"> & { kind: `${T["kind"]}_update` };
 export type InboxEvent = ReturnType<typeof messageItem | typeof noteItem>
   | Update<ReturnType<typeof messageItem>> | Update<ReturnType<typeof noteItem>>
+  | { kind: "metadata" }
   | { kind: "status"; status: "open" | "closed"; claimed_by: string | null };
 type Key = `${string}:${number}`;
 export const inboxBus = new EventEmitter<Record<Key, [InboxEvent]>>();

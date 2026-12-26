@@ -74,11 +74,23 @@ For a bot-only installation, set `DISCORD_TOKEN` and `DISCORD_CLIENT_ID` and ski
 
 1. Create a ticket category, a dedicated staff role and a private text channel for transcript logs. Hide the log from `@everyone` and give Relay and staff access. An existing ticket channel cannot serve as the log.
 2. As an administrator, run `/setup tickets` with all three selections or save them in **Routing & Defaults**. Relay adds **General Support** if there are no ticket types. Customize questions and routing under **Ticket Types**.
-3. Run `/ticket panel` in a channel members can see. It includes all ticket types, up to 25. For more types, use **Publish Panel** on the dashboard to split them across panels.
+3. Run `/ticket panel` in a channel members can see. Customize the accent color, footer, thumbnail and banner there or preview them in **Publish Panel** on the dashboard. Use HTTPS image URLs. The command includes all ticket types, up to 25. For more types, use **Publish Panel** on the dashboard to split them across panels.
 4. Open a test ticket, send a message, then have staff run `/ticket close`. Confirm the private log receives the transcript. Anyone with a hosted transcript link can read the conversation, so share links only with intended readers.
 
-- Dashboard access requires current **Manage Server** or **Administrator** permission in a server where Relay is installed. Relay checks Discord when serving guild requests and live inbox events.
+- By default, only current **Manage Server** or **Administrator** members can use the dashboard. Only these members can configure Relay or delegate access.
 - Close tickets through Relay to save a transcript. If Discord cannot delete the channel after archiving, Relay retries on its next maintenance scan. Deleting a channel directly in Discord leaves no history for Relay to archive. Once Discord confirms deletion, Relay removes the ticket from the open queue.
+
+### Delegate support access
+
+In **Tickets → Configuration → Routing, automation & macros → Delegated support access**, select the default staff role or a ticket type’s staff override. Choose permissions and select **Save access**. Staff can refresh the dashboard to discover their server.
+
+- **Inbox** permits ticket actions, private notes and mentions, including bulk actions.
+- **Archive** permits closed-ticket search, transcript links and private history.
+- **Overview** permits scoped counts and reports without granting access to conversations.
+
+Each permission applies only to tickets routed to that same role. A type override replaces the default. Members need **View Channel** and **Read Message History** in Discord. A missing channel stays hidden unless you explicitly include deleted channels for Archive or reports and Relay recorded successful deletion after this upgrade. Tickets whose type is removed after this upgrade are manager-only. Legacy tickets without a type use the default role. Public transcript links continue to work for anyone with the link.
+
+To roll back, select **Revoke** for each grant. No restart or database restore is needed. Removing a member’s role or removing Relay from the server also ends access. Relay checks membership on each request and before delivering live events, with idle streams checked every 25 seconds.
 
 ## Run without Docker
 

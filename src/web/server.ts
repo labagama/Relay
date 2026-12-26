@@ -1,3 +1,4 @@
+import { PanelAppearanceError } from "../services/panels.js";
 import { InvalidTicketEmoji } from "../services/ticketEmoji.js";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -12,14 +13,16 @@ import { createTicketStore, TicketCloseError } from "../interactions/tickets.js"
 import { noteItem } from "../services/inboxBus.js";
 import { styleArchivedTranscript, withStaffNotes } from "../services/transcript.js";
 import { readSession, registerAuth, type WebConfig, type WebEnv } from "./auth.js";
+import { dashboardAccess } from "./access.js";
 import { registerApi } from "./api.js";
 
 export function createApp(client: Client, db: Database.Database, config: WebConfig, shutdown?: AbortSignal) {
   const app = new Hono<WebEnv>();
   const store = createTicketStore(db, config);
+  const policy = dashboardAccess(db);
   app.onError((error, c) => {
     if (error instanceof HTTPException) return error.getResponse();
-    if (error instanceof InvalidTicketEmoji || error instanceof TicketCloseError) return c.json({ error: error.message }, 400);
+    if (error instanceof PanelAppearanceError || error instanceof InvalidTicketEmoji || error instanceof TicketCloseError) return c.json({ error: error.message }, 400);
     console.error("Web request failed", error.name);
     return c.json({ error: "Request failed" }, 500);
   });
@@ -31,14 +34,16 @@ export function createApp(client: Client, db: Database.Database, config: WebConf
     LEFT JOIN guild_settings gs ON gs.guild_id = t.guild_id
     WHERE t.transcript_token = ? AND t.status = 'closed'`);
 
-  async function staffNotes(token: string, user: string) {
+  async function staffNotes(token: string, user: string, sessionToken: string) {
     const ticket = transcriptTicket.get(token);
     if (!ticket?.staff_role_id || ticket.staff_role_id === ticket.guild_id) return [];
     const guild = client.guilds.cache.get(ticket.guild_id);
     if (!guild) return [];
     const member = await guild.members.fetch({ user, force: true }).catch(() => null);
-    if (!member?.roles.cache.has(ticket.staff_role_id)) return [];
-    return store.ticketNotes.list(ticket.guild_id, ticket.id).map(noteItem);
+    if (!member?.roles.cache.has(ticket.staff_role_id) || guild.available === false ||
+        client.guilds.cache.get(ticket.guild_id) !== guild || !store.webSessions.isActive(sessionToken) ||
+        !policy.resolve(guild, member).allows(ticket.id, "archive")) return [];
+    return store.ticketNotes.list(ticket.guild_id, ticket.id).filter(note => !note.dashboard_only).map(note => noteItem(note));
   }
 
   app.get("/t/:token", async c => {
@@ -49,7 +54,7 @@ export function createApp(client: Client, db: Database.Database, config: WebConf
       c.header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:;");
       c.header("Cache-Control", "private, no-store");
       const session = await readSession(c, store.webSessions, config.sessionSecret);
-      const notes = session ? await staffNotes(token, session.user_id) : [];
+      const notes = session ? await staffNotes(token, session.user_id, session.token) : [];
       return c.body(withStaffNotes(styleArchivedTranscript(html), notes), 200, { "Content-Type": "text/html; charset=utf-8" });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return c.notFound();
@@ -63,9 +68,9 @@ export function createApp(client: Client, db: Database.Database, config: WebConf
         && origin !== new URL(config.publicUrl).origin) return c.json({ error: "Invalid origin" }, 403);
     await next();
   });
-  registerAuth(app, client, store.webSessions, config);
+  registerAuth(app, client, store.webSessions, config, policy);
   app.use("/api/*", bodyLimit({ maxSize: 65536 }));
-  registerApi(app, db, store, shutdown);
+  registerApi(app, db, store, policy, shutdown);
   const root = join(import.meta.dirname, "public");
   if (existsSync(root)) app.get("*", serveStatic({
     root,
