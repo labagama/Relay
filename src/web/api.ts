@@ -905,7 +905,7 @@ export function registerApi(app: Hono<WebEnv>, db: Database.Database, store: Tic
       return button;
     });
     const embed = panelEmbed(required(data.title, 256),
-      optional(data.description, 4096) ?? "Select a role to add or remove it.", panelAppearance(data, "#f5a524"));
+      optional(data.description, 4096) ?? "Select a role to add or remove it.", panelAppearance(data, "#f4b942"));
     const components = [];
     for (let i = 0; i < buttons.length; i += width)
       components.push(new ActionRowBuilder<ButtonBuilder>().addComponents(buttons.slice(i, i + width)));

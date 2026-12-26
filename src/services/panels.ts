@@ -20,7 +20,7 @@ export class PanelAppearanceError extends Error {}
 
 export function panelEmbed(title: string, description: string, appearance: PanelAppearance) {
   const { color = "#111114", footer, thumbnail, image } = appearance;
-  if (!/^#[0-9a-f]{6}$/i.test(color)) throw new PanelAppearanceError("Use a hex color like #f5a524.");
+  if (!/^#[0-9a-f]{6}$/i.test(color)) throw new PanelAppearanceError("Use a hex color like #f4b942.");
   const embed = new EmbedBuilder().setColor(parseInt(color.slice(1), 16)).setTitle(title).setDescription(description);
   if (footer) embed.setFooter({ text: footer });
   if (embed.length > 6000) throw new PanelAppearanceError("Keep title, description and footer within 6000 characters.");

@@ -51,7 +51,7 @@ export function renderStatus(title: string, data: ServerStatus) {
   const version = online ? clean(data.version?.name_clean, 1024) || "Unknown" : "";
   const motd = online ? clean(data.motd?.clean, 1024) : "";
   const hash = createHash("sha256").update(JSON.stringify([online, players, max, version, motd])).digest("hex");
-  const embed = new EmbedBuilder().setTitle(title).setColor(online === null ? 0xf5a524 : online ? 0x22c55e : 0xef4444)
+  const embed = new EmbedBuilder().setTitle(title).setColor(online === null ? 0xf4b942 : online ? 0x22c55e : 0xef4444)
     .setDescription(online === null ? "**Unknown**" : online ? "**Online**" : "**Offline**")
     .setFooter({ text: "Minecraft Java" });
   if (online) {

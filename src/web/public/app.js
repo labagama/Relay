@@ -1473,7 +1473,7 @@ function panelAppearance(selfRoles) {
     name, type: 'url', maxLength: 2048, placeholder: 'https://…', pattern: 'https://.+',
   }));
   return el('fieldset', { className: 'stack' }, el('legend', {}, 'Appearance'),
-    div('role-fields', label('Accent color', el('input', { type: 'color', name: 'color', defaultValue: selfRoles ? '#f5a524' : '#111114' })),
+    div('role-fields', label('Accent color', el('input', { type: 'color', name: 'color', defaultValue: selfRoles ? '#f4b942' : '#111114' })),
       ...(selfRoles ? [select('Buttons per row', 'buttons_per_row', ['5', '4', '3', '2', '1'], '5')] : [])),
     imageField('Thumbnail URL', 'thumbnail'), imageField('Banner URL', 'image'),
     label('Footer', el('input', { name: 'footer', maxLength: 2048 })));

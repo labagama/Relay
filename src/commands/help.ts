@@ -69,7 +69,7 @@ export const help: Command = {
     await i.deferReply({ flags: MessageFlags.Ephemeral });
     const topic = i.options.getString("topic");
     const guide = guides.find(item => item.value === topic);
-    const embed = new EmbedBuilder().setColor(0xf5a524);
+    const embed = new EmbedBuilder().setColor(0xf4b942);
     if (guide) {
       embed.setTitle(guide.name)
         .setDescription(guide.steps.map((step, index) => `**${index + 1}.** ${step}`).join("\n\n"))

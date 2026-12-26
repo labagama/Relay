@@ -82,7 +82,7 @@ function render(row: Target, result: Result, uptime: number | null) {
   if (result.players) fields.push({ name: "Players", value: result.players, inline: true });
   if (result.code) fields.push({ name: "HTTP", value: String(result.code), inline: true });
   const hash = createHash("sha256").update(JSON.stringify(fields)).digest("hex");
-  const embed = new EmbedBuilder().setTitle(row.name).setColor(result.up === null ? 0xf5a524 : result.up ? 0x22c55e : 0xef4444)
+  const embed = new EmbedBuilder().setTitle(row.name).setColor(result.up === null ? 0xf4b942 : result.up ? 0x22c55e : 0xef4444)
     .addFields(...fields, { name: "Last updated", value: `<t:${Math.floor(Date.now() / 1000)}:R>` });
   return { hash, embed };
 }
@@ -136,8 +136,8 @@ export async function refreshMonitor(client: Client, monitors: Monitors, row: Mo
       const channel = await guildChannel(client, row.guild_id, row.alert_channel_id);
       if (!monitors.exists(row.id)) return;
       await channel.send({ embeds: [alert] });
-    } catch {
-      console.warn(`Cannot send alert for monitor ${row.id}.`);
+    } catch (error) {
+      console.warn(`Cannot send alert for monitor ${row.id}.`, error instanceof Error ? error.message : "Unknown error");
     }
   }
   const uptime = monitors.uptime(row.id);
@@ -172,8 +172,8 @@ export function startMonitorPoller(client: Client, monitors: Monitors, seconds: 
       }
       try {
         await refreshMonitor(client, monitors, row);
-      } catch {
-        console.warn(`Cannot refresh monitor ${row.id}.`);
+      } catch (error) {
+        console.warn(`Cannot refresh monitor ${row.id}.`, error instanceof Error ? error.message : "Unknown error");
       }
       next = Math.min(next, Date.now() + interval);
     }

@@ -65,8 +65,8 @@ client.once(Events.ClientReady, ready => runDiscordTask(async () => {
         ? Routes.applicationGuildCommands(config.clientId, config.devGuildId)
         : Routes.applicationCommands(config.clientId);
       await client.rest.put(route, { body: commands.map(command => command.data.toJSON()) });
-    } catch {
-      console.warn("Command registration failed. Check Discord credentials and guild access.");
+    } catch (error) {
+      console.warn("Command registration failed. Check Discord credentials and guild access.", error instanceof Error ? error.message : "Unknown error");
     }
   }
 }));

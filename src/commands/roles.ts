@@ -45,7 +45,7 @@ export const roles: Command = {
     const buttons = new ActionRowBuilder<ButtonBuilder>().addComponents(selected.map(role =>
       new ButtonBuilder().setStyle(ButtonStyle.Secondary).setLabel(role.name.slice(0, 80))
         .setCustomId(`role:toggle:${role.id}`)));
-    const embed = new EmbedBuilder().setColor(0xf5a524).setTitle(i.options.getString("title", true))
+    const embed = new EmbedBuilder().setColor(0xf4b942).setTitle(i.options.getString("title", true))
       .setDescription(i.options.getString("description") ?? "Select a role to add or remove it.");
     const payload = { embeds: [embed], components: [buttons] };
     const message = await i.channel.send(payload);

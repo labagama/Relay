@@ -13,7 +13,7 @@ export const ticket: Command = {
         .addChoices({ name: "Buttons", value: "buttons" }, { name: "Dropdown", value: "select" }))
       .addStringOption(o => o.setName("title").setDescription("Panel title").setMaxLength(256))
       .addStringOption(o => o.setName("description").setDescription("Panel description").setMaxLength(4096))
-      .addStringOption(o => o.setName("color").setDescription("Accent color, e.g. #f5a524").setMaxLength(7))
+      .addStringOption(o => o.setName("color").setDescription("Accent color, e.g. #f4b942").setMaxLength(7))
       .addStringOption(o => o.setName("footer").setDescription("Footer text").setMaxLength(2048))
       .addStringOption(o => o.setName("thumbnail").setDescription("HTTPS thumbnail URL").setMaxLength(2048))
       .addStringOption(o => o.setName("banner").setDescription("HTTPS banner URL").setMaxLength(2048)))

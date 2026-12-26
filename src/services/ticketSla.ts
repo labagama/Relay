@@ -82,7 +82,7 @@ async function processTicket(client: Client<true>, store: TicketStore, row: Tick
   if (due.alert && role && role !== guild.id) {
     const alert = await channel.send({
       content: `<@&${role}>`, allowedMentions: { roles: [role] },
-      embeds: [new EmbedBuilder().setColor(0xf5a524).setTitle(`Ticket #${ticket.id} needs a first response`)],
+      embeds: [new EmbedBuilder().setColor(0xf4b942).setTitle(`Ticket #${ticket.id} needs a first response`)],
     });
     const latest = store.settings.get(row.guild_id);
     if (!latest || !dueActions(ticket, latest, Date.now()).alert ||
@@ -93,7 +93,7 @@ async function processTicket(client: Client<true>, store: TicketStore, row: Tick
   if (!current || !timers || !dueActions(current, timers, Date.now()).warn) return;
   const warning = await channel.send({
     content: `<@${ticket.opener_id}>`, allowedMentions: { users: [ticket.opener_id] },
-    embeds: [new EmbedBuilder().setColor(0xf5a524).setTitle("Still need help?")
+    embeds: [new EmbedBuilder().setColor(0xf4b942).setTitle("Still need help?")
       .setDescription("Reply or select Keep Open to reset the inactivity timer." +
         (timers.inactivity_close_hours > 0 ? ` Otherwise this ticket closes in ${timers.inactivity_close_hours}h.` : ""))],
     components: [new ActionRowBuilder<ButtonBuilder>().addComponents(
