@@ -7,7 +7,7 @@ import type Database from "better-sqlite3";
 import {
   ActionRowBuilder, AttachmentBuilder, ButtonBuilder, type ButtonInteraction, ButtonStyle,
   ChannelType, type ChatInputCommandInteraction, EmbedBuilder, MessageFlags, OverwriteType,
-  type Guild, type GuildBasedChannel, type Message, type TextChannel, type ModalSubmitInteraction, type StringSelectMenuInteraction,
+  type Guild, type GuildBasedChannel, type GuildMember, type Message, type TextChannel, type ModalSubmitInteraction, type StringSelectMenuInteraction,
   LabelBuilder, ModalBuilder, TextInputBuilder, TextInputStyle, PermissionFlagsBits,
   RESTJSONErrorCodes,
 } from "discord.js";
@@ -200,6 +200,17 @@ async function history(channel: TextChannel) {
   return messages.reverse();
 }
 
+// Managers and the ticket's staff role can own it, as long as they can use the channel.
+export function canOwn(store: TicketStore, guild: Guild, ticket: Ticket, channel: TextChannel, member: GuildMember) {
+  const type = ticket.ticket_type_id ? store.ticketTypes.get(guild.id, ticket.ticket_type_id) : undefined;
+  const role = type?.staff_role_id ?? store.settings.get(guild.id)?.staff_role_id;
+  return !member.user?.bot && (member.permissions.has(PermissionFlagsBits.ManageGuild) ||
+    member.permissions.has(PermissionFlagsBits.Administrator) ||
+    (!!role && role !== guild.id && member.roles.cache.has(role))) &&
+    channel.permissionsFor(member)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages,
+      PermissionFlagsBits.ReadMessageHistory]) === true;
+}
+
 // Called inside the same channel lock as close, including Discord display updates.
 export async function updateOwnership(store: TicketStore, ticket: Ticket, guild: Guild, channel: TextChannel,
   actor: { id: string; tag: string }, owner: string | null, summary?: string | null, controls?: Message, mentions: string[] = []) {
@@ -208,14 +219,7 @@ export async function updateOwnership(store: TicketStore, ticket: Ticket, guild:
   if (owner !== ticket.claimed_by) {
     if (owner) {
       const member = await guild.members.fetch({ user: owner, force: true }).catch(() => null);
-      const type = ticket.ticket_type_id ? store.ticketTypes.get(guild.id, ticket.ticket_type_id) : undefined;
-      const role = type?.staff_role_id ?? store.settings.get(guild.id)?.staff_role_id;
-      if (!member || member.id !== owner || member.user?.bot ||
-          !(member.permissions.has(PermissionFlagsBits.ManageGuild) ||
-            member.permissions.has(PermissionFlagsBits.Administrator) ||
-            (role && role !== guild.id && member.roles.cache.has(role))) ||
-          !channel.permissionsFor(member)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages,
-            PermissionFlagsBits.ReadMessageHistory])) {
+      if (!member || member.id !== owner || !canOwn(store, guild, ticket, channel, member)) {
         return { error: "Choose a server staff member with access to this ticket.", status: 400 } as const;
       }
       tag = member.user?.tag ?? owner;

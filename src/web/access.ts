@@ -59,7 +59,7 @@ export function permitted(access: Access, method: string, path: string) {
   if (method === "GET" || method === "HEAD") {
     if (path === "analytics") return reporting;
     if (/^tickets\/closed(?:\/\d+\/history)?$/.test(path)) return archive;
-    return work && (path === "macros" || /^tickets\/(open|\d+\/(messages|stream))$/.test(path));
+    return work && (path === "macros" || /^tickets\/(open|staff|\d+\/(messages|stream))$/.test(path));
   }
   if (method === "POST") return work && /^tickets\/(bulk|\d+\/[a-z-]+)$/.test(path);
   return work && method === "PATCH" && /^tickets\/\d+\/(notes|messages)\/\d+$/.test(path);

@@ -38,6 +38,70 @@ function select(title, name, choices, value, empty) {
   return wrapper;
 }
 
+// Finds staff by name. The server only offers people who can own, or be mentioned in, every given ticket.
+function staffPicker(title, ids, { mention = false, max = 1, value = [] } = {}) {
+  const chosen = new Map(value.map(person => [person.id, person]));
+  const input = el('input', { maxLength: 32, autocomplete: 'off', ariaLabel: title,
+    placeholder: mention ? 'Mention staff by name' : 'Type a name' });
+  const chips = div('staff-chosen'), results = div('staff-results');
+  const node = div('staff-picker', label(mention ? '' : title, input), chips, results);
+  const text = person => person.display === person.name ? '@' + person.name : person.display + ' · @' + person.name;
+  let found = [], wait, sequence = 0;
+  function clearResults() {
+    clearTimeout(wait);
+    sequence++;
+    found = [];
+    results.replaceChildren();
+  }
+  function draw() {
+    clearResults();
+    input.value = '';
+    input.hidden = chosen.size >= max;
+    input.setCustomValidity(mention || chosen.size ? '' : 'Choose someone from the list.');
+    chips.replaceChildren(...[...chosen.values()].map(person => {
+      const remove = button(text(person) + ' ×', () => { chosen.delete(person.id); draw(); input.focus(); });
+      remove.ariaLabel = 'Remove ' + text(person);
+      return remove;
+    }));
+  }
+  function pick(person) {
+    chosen.set(person.id, person);
+    draw();
+    (input.hidden ? chips.lastChild : input).focus();
+  }
+  async function find() {
+    const id = ++sequence;
+    try {
+      const people = await api('tickets/staff?' + new URLSearchParams({
+        q: input.value.trim(), tickets: ids, for: mention ? 'mention' : 'assign' }));
+      if (id !== sequence) return;
+      found = people.filter(person => !chosen.has(person.id));
+      results.replaceChildren(...found.map(person => button(text(person), () => pick(person))),
+        found.length ? '' : el('small', { role: 'status' },
+          input.value.trim() ? 'No staff with that name can work on this ticket.' : 'Start typing a name.'));
+    } catch (error) {
+      if (id === sequence) results.replaceChildren(el('small', { role: 'alert' }, error.message));
+    }
+  }
+  input.oninput = () => {
+    clearTimeout(wait);
+    sequence++;
+    found = [];
+    wait = setTimeout(find, 250);
+  };
+  input.onfocus = find;
+  input.onkeydown = event => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    if (found.length) pick(found[0]);
+  };
+  // Keep focus in the field so the list is still there when the click lands.
+  results.onmousedown = event => event.preventDefault();
+  node.addEventListener('focusout', event => { if (!node.contains(event.relatedTarget)) clearResults(); });
+  draw();
+  return Object.assign(node, { chosen: () => [...chosen.values()], clear() { chosen.clear(); draw(); } });
+}
+
 let timer;
 function notify(message, error = false) {
   (editor.open ? editor : document.body).append(notice);
@@ -117,6 +181,8 @@ const views = [
   ['Forums', forums],
   ['Monitors', monitors],
   ['Self-roles', selfRoles],
+  ['Staff access', staffAccess],
+  ['Setup', setup],
 ];
 
 const permissions = new Map();
@@ -127,6 +193,7 @@ const viewAllowed = ([, render]) => can(render === inbox ? 'work' : render === t
 let current = 0;
 let revision = 0;
 let resources;
+let setupState;
 const selectedForum = new Map();
 const api = (path, method, data) => request('/api/guilds/' + guild.value + '/' + path, method, data);
 
@@ -492,14 +559,14 @@ async function inbox() {
       const fields = div('bulk-fields');
       const submit = el('button', { type: 'submit', className: 'primary' });
       const reason = el('textarea', { required: true, rows: 4, maxLength: 1024 });
-      const target = el('input', { required: true, pattern: '[0-9]{17,20}', inputMode: 'numeric', maxLength: 20 });
+      const target = staffPicker('New owner', items.map(t => t.id));
       const level = el('select', {}, ...priorities.map(name => new Option(name, name)));
       const tagName = el('input', { required: true, maxLength: 32, pattern: '.*\\S.*' });
       tagName.setAttribute('list', catalog.id);
       function choose() {
         submit.textContent = action.value === 'close' ? 'Review closure' : 'Apply to ' + items.length;
         fields.replaceChildren(action.value === 'close' ? label('Reason shown in each transcript', reason)
-          : action.value === 'assign' ? label('New owner’s Discord user ID', target)
+          : action.value === 'assign' ? target
           : action.value === 'priority' ? label('Priority', level) : label('Tag', tagName));
       }
       action.onchange = choose;
@@ -569,7 +636,7 @@ async function inbox() {
           back.focus({ preventScroll: true });
           content.scrollTop = 0;
         } else {
-          run(action.value === 'assign' ? { action: 'assign', ownerId: target.value }
+          run(action.value === 'assign' ? { action: 'assign', ownerId: target.chosen()[0].id }
             : action.value === 'priority' ? { action: 'priority', priority: level.value }
             : { action: 'tag', tag: tagName.value, remove: action.value === 'remove' }, items);
         }
@@ -684,20 +751,20 @@ async function inbox() {
 
       function handover(action, name) {
         const { ownerVersion } = ticket;
-        const target = el('input', { required: true, inputMode: 'numeric', pattern: '[0-9]{17,20}', maxLength: 20 });
+        const target = staffPicker('New owner', [ticket.id]);
         const mentionOwner = check('Mention new owner in note (eligible staff only)', 'mention');
         const summary = el('textarea', { rows: 4, maxLength: 1900 });
         const save = el('button', { className: 'primary' }, name);
         const node = el('form', { className: 'card' }, el('p', {}, 'Current owner · ' + ownerName(ticket)));
-        if (action !== 'unclaim') node.append(label('Staff Discord user ID', target),
-          el('small', {}, 'The new owner must already have access to this channel.'));
+        if (action !== 'unclaim') node.append(target);
         node.append(label('Private handover note (optional)', summary),
           action === 'unclaim' ? '' : mentionOwner,
           div('row actions', button('Cancel', () => editor.close()), save));
         node.onsubmit = async event => {
           event.preventDefault();
-          const saved = await act(action, { ownerVersion, ownerId: target.value, summary: summary.value.trim(),
-            mentions: mentionOwner.querySelector('input').checked ? [target.value] : undefined }, save);
+          const ownerId = target.chosen()[0]?.id;
+          const saved = await act(action, { ownerVersion, ownerId, summary: summary.value.trim(),
+            mentions: mentionOwner.querySelector('input').checked ? [ownerId] : undefined }, save);
           if (saved && editor.contains(node)) {
             editor.close();
             if (editor.contains(notice)) document.body.append(notice);
@@ -801,8 +868,10 @@ async function inbox() {
         if (target) banner.append(el('span', {}, 'Replying to @' + target.authorName + ' — “' + target.preview + '”'),
           clear);
       }
-      const recipients = el('input', { hidden: true, value: previous?.recipients ?? '', maxLength: 110,
-        ariaLabel: 'Mention eligible staff', placeholder: 'Mention staff by Discord ID, comma-separated' });
+      // Drafts saved before staff were picked by name hold a string here.
+      const recipients = staffPicker('Mention staff', [ticket.id], { mention: true, max: 5,
+        value: Array.isArray(previous?.recipients) ? previous.recipients : [] });
+      recipients.hidden = true;
       const toggle = segments(['Reply', 'Staff note'], i => {
         drafts[mode] = input.value;
         mode = i;
@@ -824,7 +893,7 @@ async function inbox() {
 
       conversation = () => {
         drafts[mode] = input.value;
-        return { id: ticket.id, note: mode === 1, drafts, target, recipients: recipients.value };
+        return { id: ticket.id, note: mode === 1, drafts, target, recipients: recipients.chosen() };
       };
       if (previous?.note) toggle.children[1].click();
       grow();
@@ -854,7 +923,7 @@ async function inbox() {
         e.preventDefault();
         if (input.readOnly || !input.value.trim()) return;
         const payload = { content: input.value.trim() };
-        if (mode && recipients.value.trim()) payload.mentions = recipients.value.trim().split(/[,\s]+/);
+        if (mode && recipients.chosen().length) payload.mentions = recipients.chosen().map(person => person.id);
         if (!mode && target) payload.replyToMessageId = target.id;
         act(mode ? 'notes' : 'reply', payload, form);
       };
@@ -863,7 +932,7 @@ async function inbox() {
           control.disabled = busy;
           return;
         }
-        recipients.readOnly = input.readOnly = toggle.inert = banner.inert = picker.disabled = submit.disabled = busy;
+        input.readOnly = recipients.inert = toggle.inert = banner.inert = picker.disabled = submit.disabled = busy;
       }
       async function act(action, data, control) {
         setBusy(control, true);
@@ -871,7 +940,7 @@ async function inbox() {
           const result = await api(path + action, 'POST', data);
           if (control === form && source === stream) {
             input.value = '';
-            if (mode) recipients.value = '';
+            if (mode) recipients.clear();
             if (!mode) showTarget();
             grow();
             rememberDashboard();
@@ -936,7 +1005,7 @@ async function health() {
   setTimeout(health, 30000);
 }
 
-async function show(index = current, saved) {
+async function show(index = current, saved, entering = false) {
   if (guild.value && !viewAllowed(views[index])) {
     index = views.findIndex(viewAllowed);
     saved = undefined;
@@ -956,12 +1025,13 @@ async function show(index = current, saved) {
   if (!guild.value) { $('.ticket-nav').hidden = $('.config-nav').hidden = true; return; }
   if (can('work') && index !== 0 && views[index][1] !== overview) watchQueue();
   const [title, render] = views[index];
-  const config = [settings, ticketTypes, panel].includes(render);
+  const config = [settings, ticketTypes, panel, staffAccess].includes(render);
   const tickets = ![forums, monitors, selfRoles].includes(render);
   $('.ticket-nav').hidden = !tickets;
   $('.config-nav').hidden = !config;
   for (const item of document.querySelectorAll('nav button')) {
-    item.hidden = item.dataset.group !== 'tickets' && !viewAllowed(views[item.dataset.view]);
+    item.hidden = item.dataset.group !== 'tickets' && !viewAllowed(views[item.dataset.view])
+      || views[item.dataset.view][1] === setup && setupState?.done !== false;
     const active = item.dataset.group === 'tickets' ? tickets
       : item.dataset.group === 'config' ? config : Number(item.dataset.view) === index;
     if (active) item.setAttribute('aria-current', 'page');
@@ -969,9 +1039,17 @@ async function show(index = current, saved) {
   }
   page.replaceChildren(el('h1', {}, title), el('p', {}, 'Loading…'));
   try {
-    const [options, content] = await Promise.all([can('configure') ? api('resources') : null, render()]);
+    if (entering && can('configure') && render !== setup) {
+      const state = await api('setup');
+      if (version !== revision) return;
+      if (!state.done) return show(views.findIndex(view => view[1] === setup));
+    }
+    const [options, state, content] = await Promise.all([
+      ...(can('configure') ? [api('resources'), api('setup')] : [null, null]), render()]);
     if (version !== revision) return;
     resources = options;
+    setupState = state;
+    $('.setup-tab').hidden = !state || state.done;
     page.lastChild.remove();
     snapshot = () => ({});
     content(saved);
@@ -985,7 +1063,7 @@ async function show(index = current, saved) {
   } catch (error) {
     if (version !== revision) return;
     notify(error.message, true);
-    page.replaceChildren(el('p', {}, error.message), button('Retry', () => show(index, saved)));
+    page.replaceChildren(el('p', {}, error.message), button('Retry', () => show(index, saved, entering)));
   }
 }
 
@@ -1037,13 +1115,13 @@ async function start() {
       : el('b', {}, g.name.slice(0, 1));
     const card = button(g.name, () => {
       guild.value = g.id;
-      show(0);
+      show(0, undefined, true);
     });
     icons.set(g.id, icon);
     card.prepend(icon);
     grid.append(card);
   }
-  guild.onchange = () => show();
+  guild.onchange = () => show(current, undefined, true);
   const ticketNav = el('nav', { className: 'ticket-nav', ariaLabel: 'Tickets', hidden: true });
   const configNav = el('nav', { className: 'config-nav', ariaLabel: 'Configuration', hidden: true });
   $('.subnav').append(ticketNav, configNav);
@@ -1061,6 +1139,7 @@ async function start() {
   tab($('nav'), forums);
   tab($('nav'), monitors);
   tab($('nav'), selfRoles);
+  tab(ticketNav, setup).classList.add('setup-tab');
   tab(ticketNav, inbox);
   tab(ticketNav, overview);
   tab(ticketNav, transcripts);
@@ -1068,6 +1147,7 @@ async function start() {
   tab(configNav, settings, 'Routing & macros');
   tab(configNav, ticketTypes, 'Ticket types & forms');
   tab(configNav, panel, 'Panels');
+  tab(configNav, staffAccess);
   account = user.id;
   guild.value = saved?.guild ?? '';
   show(Math.max(0, views.findIndex(([title]) => title === saved?.view)), saved);
@@ -1167,6 +1247,39 @@ const timers = [
   ['inactivity_close_hours', 'Auto-close (hours)'],
 ];
 
+async function setup() {
+  return () => {
+    const { missing, steps } = setupState;
+    const go = (text, render) => button(text, () => show(views.findIndex(view => view[1] === render)));
+    const invite = new URL($('#invite').href);
+    invite.searchParams.set('guild_id', guild.value);
+    const rows = [
+      [steps.permissions && steps.category, 'Give Relay the permissions it needs',
+        missing.length ? 'Relay is missing: ' + missing.join(', ') + '. Approve them in Discord, then check again.'
+          : steps.category ? 'Relay has everything it needs for tickets.'
+          : 'Relay can’t see or manage your ticket category. In Discord, open the category’s permissions, add Relay’s role and allow View Channel and Manage Channels.',
+        ...(missing.length ? [el('a', { href: invite, target: '_blank', rel: 'noopener noreferrer' }, 'Fix in Discord ↗')] : []),
+        button('Check again', () => show())],
+      [steps.routing, 'Choose where tickets go', 'Pick a category for new tickets, the role that answers them and a private log channel.',
+        go('Open routing', settings)],
+      [steps.types, 'Add a ticket type', 'Each type is a button members can press, such as “Ban appeal”.', go('Open ticket types', ticketTypes)],
+      [steps.panel, 'Post the ticket panel', 'This is the message with the buttons. Members can’t open tickets until it’s posted.', go('Open panels', panel)],
+    ];
+    const next = rows.find(([done]) => !done);
+    if (next) next[3].classList.add('primary');
+    page.append(el('p', {}, next ? 'Do these once and members can start opening tickets. This page goes away when you’re done.'
+      : 'All done. Members can open tickets from your panel.'),
+      el('ol', { className: 'setup' }, ...rows.map(([done, title, text, ...actions]) => el('li', { className: done ? 'done' : '' },
+        div('', el('h2', {}, title), el('p', {}, done ? 'Done' : text)), done ? '' : div('row', ...actions)))),
+      next ? '' : go('Go to the inbox', inbox));
+  };
+}
+
+async function staffAccess() {
+  const grants = await api('access');
+  return () => page.append(el('p', {}, 'Let your support team answer tickets here without giving them Manage Server.'), accessForm(grants));
+}
+
 function accessForm(grants) {
   const role = staff('', undefined, 'Staff role');
   const choices = { work: 'Inbox and ticket actions', archive: 'Archive and private history',
@@ -1183,8 +1296,8 @@ function accessForm(grants) {
       el('small', {}, Object.keys(choices).filter(key => grant[key]).join(', ')),
       removeButton('Revoke dashboard access for @' + name + '?', 'access/' + grant.role_id, 'Revoke')));
   }
-  node.prepend(el('h2', {}, 'Delegated support access'),
-    el('small', {}, 'Each role applies only to its own tickets. Staff need channel visibility and message history. Configuration stays with server managers.'),
+  node.classList.add('access');
+  node.prepend(el('small', {}, 'Each role applies only to its own tickets. Staff need channel visibility and message history. Configuration stays with server managers.'),
     grants.length ? list : el('p', {}, 'No roles have dashboard access.'), role,
     ...Object.entries(choices).map(([key, title]) => check(title, key, false)));
   role.firstElementChild.addEventListener('change', () => {
@@ -1195,7 +1308,7 @@ function accessForm(grants) {
 }
 
 async function settings() {
-  const [data, macros, grants] = await Promise.all([api('settings'), api('macros'), api('access')]);
+  const [data, macros] = await Promise.all([api('settings'), api('macros')]);
   return saved => {
     const node = form('Save changes', async values => {
       await api('settings', 'PUT', {
@@ -1253,7 +1366,7 @@ async function settings() {
       el('small', {}, macros.length + '/50 saved replies · Use /r in a ticket or insert a reply in Inbox.'));
     for (const m of macros) manager.append(div('row', el('code', {}, m.name),
       button('Edit', () => editMacro(m)), removeButton('Delete ' + m.name + '?', 'macros/' + m.id, 'Delete')));
-    page.append(div('routing', node, manager), accessForm(grants));
+    page.append(div('routing', node, manager));
     if (saved?.editor) {
       const item = saved.editor.id ? macros.find(row => row.id === saved.editor.id) : {};
       if (item) editMacro(item, saved.editor);
@@ -1757,19 +1870,29 @@ async function transcripts() {
     const cases = caseList();
     const filters = saved?.filters ?? { search: saved?.search || '', type: saved?.type || '' };
     const input = (title, name, type = 'text') => label(title, el('input', { type, name, value: filters[name] || '' }));
+    const summary = el('summary'), more = el('details', { className: 'queue-more' });
     const form = el('form', { className: 'archive-filters' },
-      label('Transcript phrase', el('input', { type: 'search', name: 'phrase', maxLength: 200, value: filters.phrase || '' })),
-      input('Ticket or opener ID', 'search', 'search'),
-      input('Closed from (UTC)', 'from', 'date'), input('Through (UTC)', 'to', 'date'),
-      !types ? input('Ticket type ID', 'type') : select('Ticket type', 'type', [...types, { id: 'missing', name: 'Deleted or unspecified' }], filters.type, 'All types'),
-      input('Owner ID', 'owner'), input('Closer ID', 'closer'), input('Exact tag', 'tag'),
+      label('Search closed tickets', el('input', { type: 'search', name: 'query', maxLength: 200,
+        value: filters.phrase || filters.search || '', placeholder: 'Words from the chat, a ticket number or a user ID' })),
       div('row', el('button', { className: 'primary' }, 'Search'), button('Clear', () => {
         for (const control of form.elements) if (control.name) control.value = '';
         form.requestSubmit();
-      })));
+      })), more);
+    more.append(summary, div('archive-more', input('Closed from (UTC)', 'from', 'date'), input('Through (UTC)', 'to', 'date'),
+      !types ? input('Ticket type ID', 'type') : select('Ticket type', 'type', [...types, { id: 'missing', name: 'Deleted or unspecified' }], filters.type, 'All types'),
+      input('Owner ID', 'owner'), input('Closer ID', 'closer'), input('Exact tag', 'tag')));
+    function count({ phrase, search, ...rest }) {
+      const active = Object.values(rest).filter(Boolean).length;
+      summary.textContent = active ? 'More filters (' + active + ')' : 'More filters';
+      return active;
+    }
+    more.open = count(filters) > 0;
     form.onsubmit = event => {
       event.preventDefault();
-      cases.load(Object.fromEntries(new FormData(form)));
+      const { query, ...rest } = Object.fromEntries(new FormData(form));
+      const id = query.trim().match(/^#?(\d{1,20})$/)?.[1];
+      count(rest);
+      cases.load({ ...rest, phrase: id ? '' : query, search: id ?? '' });
     };
     snapshot = cases.state;
     page.append(form, cases.node);

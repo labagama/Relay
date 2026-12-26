@@ -379,7 +379,9 @@ article:is(:hover,:focus-within) .message-actions { opacity: 1; pointer-events: 
 .message-body .mention { display: block; overflow-wrap: anywhere; color: var(--accent) }
 
 .archive-filters,.case-list { display: grid; gap: 12px }
-.archive-filters { grid-template-columns: repeat(auto-fit,minmax(min(100%,220px),1fr)); align-items: end; margin: 20px 0 }
+.archive-filters { grid-template-columns: minmax(0,1fr) auto; align-items: end; margin: 20px 0 }
+.archive-filters .queue-more { grid-column: 1/-1; margin: 0 } .archive-filters summary { padding-left: 0 }
+.archive-more { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit,minmax(min(100%,220px),1fr)); margin-top: 8px }
 .case-list { grid-template-columns: repeat(auto-fit,minmax(min(100%,380px),1fr)); align-items: start }
 .case-card,.case-results,.case-notes { display: grid; gap: 8px }
 .case-card { background: var(--panel); border: var(--line); border-radius: 8px; padding: 16px }
@@ -489,6 +491,8 @@ section { margin-top: 30px }
 .private .segments { background: #cbd4e1; border-color: #cbd4e1 } .private .segments button { color: #35405a } .private .segments button[aria-pressed=true] { background: var(--bg); color: var(--text) }
 .private textarea::placeholder,.private small { color: #465069 }
 .private input { background: #fff; border-color: #b4bfcf; width: calc(100% - 20px); margin: 0 10px }
+.private .staff-picker { margin: 0 10px } .private .staff-picker input { width: 100%; margin: 0 }
+.private .staff-picker button { background: #fff; border-color: #b4bfcf; color: var(--bg) } .private .staff-picker button:hover { background: #cbd4e1 }
 .private .primary { background: var(--bg); color: var(--text) }
 
 .metrics { gap: 0; border-block: var(--line) }
@@ -521,6 +525,9 @@ section { margin-top: 30px }
   #page:has(.inbox) { margin: 0 -16px } .inbox { height: calc(100dvh - 133px); border-inline: 0 }
   .ticket-head { gap: 2px 10px } .ticket-title { flex-basis: calc(100% - 90px) }
   .routing { gap: 36px }
+  .setup li { flex-wrap: wrap } .setup .row { margin-left: 36px }
+  ol.setup li > div:first-child { flex: 0 0 calc(100% - 36px) }
+  .archive-filters { grid-template-columns: minmax(0,1fr) }
 }
 .setting code { display: none }
 
@@ -529,6 +536,14 @@ section { margin-top: 30px }
 strong { font-weight: 650 }
 @media (max-width: 680px) { .subnav { flex-wrap: wrap; gap: 0 } .subnav .config-nav { width: 100%; overflow-x: auto; border: 0; border-top: var(--line); padding: 0 } }
 .late { color: var(--late) }
+section > form.access { border: 0; padding: 0; margin: 0 } .access .macros { padding-inline: 0 }
+.staff-picker { display: grid; gap: 6px } .staff-chosen { display: flex; flex-wrap: wrap; gap: 6px }
+.staff-results { max-height: 168px; overflow-y: auto } .staff-results button { display: block; width: 100%; text-align: left; font-weight: 500 }
+.staff-chosen:empty,.staff-results:empty { display: none }
+.setup { list-style: none; counter-reset: step; padding: 0; margin: 0 0 24px; max-width: 760px; border-bottom: var(--line) }
+.setup li { counter-increment: step; display: flex; align-items: center; gap: 16px; padding: 18px 0; border-top: var(--line) }
+.setup li::before { content: counter(step); width: 20px; flex: none; align-self: start; color: var(--secondary) } .setup li.done::before { content: "✓"; color: #22c55e }
+.setup li > div:first-child { flex: 1; min-width: 0 } .setup .row { flex: none } .setup p { margin: 4px 0 0; color: var(--secondary) }
 .internal :is(a,.mention,.pill,[role=alert]) { color: inherit }
 .internal button { color: var(--text) } .internal .primary { color: var(--bg) }
 .internal textarea { background: #fff }

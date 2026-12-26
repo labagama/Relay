@@ -86,7 +86,7 @@ Hosting Relay for other people? Set `OWNER_IDS` in `.env` to your Discord user I
 
 ### Delegate support access
 
-In **Tickets → Configuration → Routing & macros → Delegated support access**, select the default staff role or a ticket type’s staff override. Choose permissions and select **Save access**. Staff can refresh the dashboard to discover their server.
+In **Tickets → Configuration → Staff access**, select the default staff role or a ticket type’s staff override. Choose permissions and select **Save access**. Staff can refresh the dashboard to discover their server.
 
 - **Inbox** permits ticket actions, private notes and mentions, including bulk actions.
 - **Archive** permits closed-ticket search, transcript links and private history.

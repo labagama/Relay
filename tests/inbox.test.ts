@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openDatabase } from "../src/db/index.js";
 import { createTicketStore } from "../src/interactions/tickets.js";
 import { inboxBus, messageItem, publish, stopInboxStreams } from "../src/services/inboxBus.js";
+import { dashboardAccess } from "../src/web/access.js";
 import { createApp } from "../src/web/server.js";
 import { handleComposerKey, mergeItems, renderItem } from "../src/web/public/inbox.js";
 
@@ -713,4 +714,53 @@ it.each(["role", "grant", "visibility", "departure", "bot"])("stops a delegated 
   publish(ctx.ticket, { kind: "metadata" });
   expect((await reader.read()).done).toBe(true);
   expect((await ctx.request("1/messages")).status).toBe(reason === "visibility" ? 404 : 403);
+});
+
+it("lists only staff who can work on every selected ticket", async () => {
+  const { store, guild, member, request, channel } = ctx;
+  store.settings.upsert({ guild_id: "1", staff_role_id: "support", ticket_category_id: null, ticket_log_channel_id: null });
+  const person = (id: string, name: string, roles: string[], bot = false) => ({ id, displayName: name,
+    user: { id, username: name.toLowerCase(), bot }, permissions: { has: () => false },
+    roles: { cache: new Map(roles.map(role => [role, {}])) } });
+  guild.members.cache = new Map([person("50", "Ren", ["support"]), person("51", "Player", []),
+    person("52", "Robot", ["support"], true), person("53", "Hidden", ["support"])].map(m => [m.id, m]));
+  channel.permissionsFor = ((who: { id: string }) => ({ has: () => who.id !== "53" })) as never;
+  const search = vi.fn(async () => new Map([["54", person("54", "Renata", ["support"])], ["55", person("55", "Rene", [])]]));
+  Object.assign(guild.members, { search });
+  const names = async (query: string) => ((await (await request("staff?" + query)).json()) as { name: string }[]).map(p => p.name);
+
+  expect(await names("tickets=1")).toEqual(["ren"]);
+  expect(search).not.toHaveBeenCalled();
+  expect(await names("tickets=1&q=REN")).toEqual(["ren", "renata"]);
+  // Mentions need delegated dashboard access, which nobody has yet.
+  expect(await names("tickets=1&for=mention")).toEqual([]);
+  dashboardAccess(ctx.db).save.run("1", "support", 1, 0, 0, 0);
+  expect(await names("tickets=1&for=mention")).toEqual(["ren"]);
+
+  expect((await request("staff?tickets=1,2")).status).toBe(404);
+  for (const bad of ["", "tickets=x", "tickets=" + Array(11).fill(1), "tickets=1&q=" + "x".repeat(33)])
+    expect((await request("staff?" + bad)).status).toBe(400);
+  member.permissions.has = () => false;
+  Object.assign(member, { roles: { cache: new Map() } });
+  expect((await request("staff?tickets=1")).status).toBe(403);
+});
+
+it("reports what is left to set up", async () => {
+  const { app, cookie, guild, store, member } = ctx;
+  const missing = vi.fn(() => ["ManageChannels"]);
+  Object.assign(guild.members, { me: { permissions: { missing } } });
+  const get = () => app.request("/api/guilds/1/setup", { headers: { cookie } });
+  expect(await (await get()).json()).toEqual({ missing: ["Manage Channels"], done: false,
+    steps: { permissions: false, category: true, routing: false, types: false, panel: false } });
+
+  missing.mockReturnValue([]);
+  store.settings.upsert({ guild_id: "1", staff_role_id: "support", ticket_category_id: "30", ticket_log_channel_id: "20" });
+  const category = { id: "30", type: ChannelType.GuildCategory, permissionsFor: () => ({ has: () => false }) };
+  guild.channels.cache.set("30", category as never).set("20", ctx.log as never);
+  Object.assign(guild.roles, { cache: new Map([["support", {}]]) });
+  expect(await (await get()).json()).toMatchObject({ steps: { permissions: true, category: false, routing: true }, done: false });
+
+  member.permissions.has = () => false;
+  Object.assign(member, { roles: { cache: new Map() } });
+  expect((await get()).status).toBe(403);
 });

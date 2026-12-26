@@ -17,7 +17,7 @@ import {
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { Ticket } from "../db/repositories.js";
-import { closeTicket, TicketCloseError, isPrivateTicketLog, updateOwnership, type TicketStore } from "../interactions/tickets.js";
+import { canOwn, closeTicket, TicketCloseError, isPrivateTicketLog, updateOwnership, type TicketStore } from "../interactions/tickets.js";
 import { activeStreams, inboxBus, messageItem, noteItem, publish, staffHeader, type InboxEvent } from "../services/inboxBus.js";
 import type { FormQuestion, TicketType } from "../db/ticketTypes.js";
 import { canAssign } from "../interactions/roles.js";
@@ -25,6 +25,9 @@ import { panelEmbed, publishPanel } from "../services/panels.js";
 import { InvalidTarget, publishMonitor } from "../services/monitorPoller.js";
 import { dashboardAccess } from "./access.js";
 import { currentMember, type WebEnv } from "./auth.js";
+
+const ticketPermissions = ["ViewChannel", "SendMessages", "EmbedLinks", "AttachFiles", "ReadMessageHistory",
+  "ManageChannels", "ManageRoles"] as const;
 
 function invalid(message: string): never {
   throw new HTTPException(400, { res: Response.json({ error: message }, { status: 400 }) });
@@ -301,6 +304,29 @@ export function registerApi(app: Hono<WebEnv>, db: Database.Database, store: Tic
     return rows.map(row => ({ ...row, author: user(row.actor_id),
       content: owners(row).length ? row.content.replace(/\b\d+\b/g, id => user(id).name) : row.content }));
   }
+
+  // Staff who can own (or be mentioned in) every listed ticket. The action itself checks again.
+  api.get("/tickets/staff", async c => {
+    const { guild } = c.var;
+    const q = c.req.query("q")?.trim().toLowerCase() ?? "";
+    const ids = (c.req.query("tickets") ?? "").split(",").map(Number);
+    if (q.length > 32 || ids.length > 10 || !ids.every(id => Number.isSafeInteger(id) && id > 0)) invalid("Invalid staff search");
+    const tickets = ids.map(id => {
+      const ticket = lookup.get(guild.id, id);
+      if (!ticket || !c.var.access.allows(id, "work")) throw new HTTPException(404);
+      return ticket;
+    });
+    const mention = c.req.query("for") === "mention";
+    // Without a search, suggest the members Relay already knows.
+    const members = new Map([...guild.members.cache].filter(([, member]) =>
+      [member.user.username, member.displayName].some(name => name.toLowerCase().includes(q))));
+    if (q) for (const [id, member] of await guild.members.search({ query: q, limit: 100 })) members.set(id, member);
+    const staff = [...members.values()].filter(member => !member.user.bot &&
+      tickets.every(ticket => mention ? policy.resolve(guild, member).allows(ticket.id, "work")
+        : canOwn(store, guild, ticket, textChannel(guild, ticket.channel_id), member)));
+    return c.json(staff.map(member => ({ id: member.id, name: member.user.username, display: member.displayName }))
+      .sort((a, b) => a.display.localeCompare(b.display)).slice(0, 8));
+  });
 
   const backlog = db.prepare<[string, string | null, string | null], QueueTicket>(`
     SELECT status,created_at,last_opener_message_at,last_staff_message_at,first_response_at,claimed_by
@@ -706,6 +732,25 @@ export function registerApi(app: Hono<WebEnv>, db: Database.Database, store: Tic
       roles: roles.filter(canAssign).map(brief),
       staffRoles: roles.filter(role => role.id !== guild.id).map(brief),
     });
+  });
+
+  api.get("/setup", async c => {
+    const { guild } = c.var;
+    const me = guild.members.me ?? await guild.members.fetchMe();
+    const config = store.settings.get(guild.id);
+    const category = guild.channels.cache.get(config?.ticket_category_id ?? "");
+    const log = guild.channels.cache.get(config?.ticket_log_channel_id ?? "");
+    const missing = me.permissions.missing(ticketPermissions).map(name => name.replace(/([a-z])([A-Z])/g, "$1 $2"));
+    const steps = {
+      permissions: !missing.length,
+      // A private category hides itself from Relay unless its role is added there.
+      category: !category || category.permissionsFor(me)?.has(["ViewChannel", "ManageChannels"]) === true,
+      routing: category?.type === ChannelType.GuildCategory && guild.roles.cache.has(config?.staff_role_id ?? "") &&
+        log?.type === ChannelType.GuildText && isPrivateTicketLog(guild, log, store.tickets),
+      types: store.ticketTypes.list(guild.id).length > 0,
+      panel: store.ticketPanels.list(guild.id).length > 0,
+    };
+    return c.json({ missing, steps, done: Object.values(steps).every(Boolean) });
   });
 
   const rules = store.forumRules;
