@@ -462,6 +462,12 @@ section { margin-top: 30px }
 
 .queue-entry:hover { background: #18223a }
 .queue-entry:has([aria-pressed=true]) { background: var(--raised) }
+.priority-urgent { --tint: #5a1420; --tint-strong: #7a1f2e }
+.priority-high { --tint: #3f2d17; --tint-strong: #5a4120 }
+.queue-entry:is(.priority-urgent,.priority-high) { background: var(--tint) }
+.queue-entry:is(.priority-urgent,.priority-high):is(:hover,:has(:checked),:has([aria-pressed=true])) { background: var(--tint-strong) }
+.queue-entry:is(.priority-urgent,.priority-high) :is(.meta,.number,small:not(.overdue)) { color: #dbe1ea }
+.priority-low .ticket-row :is(strong,.snippet) { color: var(--secondary) }
 .queue-entry > label input { opacity: .35 } .queue-entry:is(:hover,:focus-within) input,.queue-entry input:checked { opacity: 1 }
 .ticket-head { background: none; padding: 10px 16px }
 .ticket-head button { background: none; border: 0; padding: 6px; color: var(--secondary) } .ticket-head button:hover { color: var(--text); text-decoration: underline }

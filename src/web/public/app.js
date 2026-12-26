@@ -642,8 +642,8 @@ async function inbox() {
         row.append(div('row', el('strong', {}, t.openerUsername), el('span', { className: 'number' }, '#' + t.id),
           el('small', {}, relativeTime(t.lastMessageAt || t.createdAt))),
           div('snippet', t.lastMessagePreview || 'Preview unavailable'),
-          div('row', div('snippet meta', [t.unreadMentions.length ? '@You' : '', t.ticketTypeName, ownerName(t),
-            t.priority === 'Normal' ? '' : t.priority, ...t.tags].filter(Boolean).join(' · ')), status));
+          div('row', div('snippet meta', [t.unreadMentions.length ? '@You' : '', t.priority === 'Normal' ? '' : t.priority,
+            t.ticketTypeName, ownerName(t), ...t.tags].filter(Boolean).join(' · ')), status));
         visible.add(t.id);
         const box = el('input', { type: 'checkbox', checked: picked.has(t.id), ariaLabel: 'Select ticket #' + t.id });
         box.dataset.pick = t.id;
@@ -655,7 +655,7 @@ async function inbox() {
           } else picked.set(t.id, t);
           showSelection();
         };
-        queue.append(div('queue-entry', el('label', {}, box), row));
+        queue.append(div('queue-entry priority-' + t.priority.toLowerCase(), el('label', {}, box), row));
         if (row.dataset.ticket === focused.ticket) row.focus({ preventScroll: true });
         if (box.dataset.pick === focused.pick) box.focus({ preventScroll: true });
       }
